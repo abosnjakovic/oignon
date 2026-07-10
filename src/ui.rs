@@ -1,0 +1,168 @@
+use crate::app::{filter_countries, App, Focus};
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Row, Sparkline, Table};
+use ratatui::Frame;
+
+pub fn render(frame: &mut Frame, app: &App) {
+    let [header, graph, panes, footer] = Layout::vertical([
+        Constraint::Length(3),
+        Constraint::Length(9),
+        Constraint::Min(6),
+        Constraint::Length(1),
+    ])
+    .areas(frame.area());
+
+    render_header(frame, header, app);
+    render_bandwidth(frame, graph, app);
+
+    let [circuits, streams] =
+        Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(panes);
+    render_circuits(frame, circuits, app);
+    render_streams(frame, streams, app);
+    render_footer(frame, footer, app);
+
+    if app.focus == Focus::Picker {
+        render_picker(frame, frame.area(), app);
+    }
+}
+
+fn render_header(frame: &mut Frame, area: Rect, app: &App) {
+    let (tor_text, tor_style) = if app.connected {
+        ("tor connected", Style::default().fg(Color::Green))
+    } else {
+        ("DISCONNECTED — reconnecting", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD))
+    };
+    let proxy = if app.proxy_on { "proxy on" } else { "proxy off" };
+    let country = app.exit_country.as_deref().unwrap_or("any");
+    let strict = if app.strict { " strict" } else { "" };
+
+    let line = Line::from(vec![
+        Span::styled(tor_text, tor_style),
+        Span::raw("  │  "),
+        Span::styled(proxy, if app.proxy_on { Style::default().fg(Color::Green) } else { Style::default().fg(Color::DarkGray) }),
+        Span::raw("  │  exit: "),
+        Span::styled(country, Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled(strict, Style::default().fg(Color::Yellow)),
+    ]);
+    frame.render_widget(
+        Paragraph::new(line).block(Block::default().borders(Borders::ALL).title(" rustor ")),
+        area,
+    );
+}
+
+fn render_bandwidth(frame: &mut Frame, area: Rect, app: &App) {
+    let [down, up] = Layout::vertical([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)]).areas(area);
+
+    let read: Vec<u64> = app.bw.iter().map(|(r, _)| *r).collect();
+    let written: Vec<u64> = app.bw.iter().map(|(_, w)| *w).collect();
+    let last_read = read.last().copied().unwrap_or(0);
+    let last_written = written.last().copied().unwrap_or(0);
+
+    frame.render_widget(
+        Sparkline::default()
+            .block(Block::default().borders(Borders::ALL).title(format!(" down {} ", human_rate(last_read))))
+            .data(read)
+            .style(Style::default().fg(Color::Cyan)),
+        down,
+    );
+    frame.render_widget(
+        Sparkline::default()
+            .block(Block::default().borders(Borders::ALL).title(format!(" up {} ", human_rate(last_written))))
+            .data(written)
+            .style(Style::default().fg(Color::Magenta)),
+        up,
+    );
+}
+
+fn human_rate(bytes_per_sec: u64) -> String {
+    match bytes_per_sec {
+        b if b >= 1 << 20 => format!("{:.1} MB/s", b as f64 / (1 << 20) as f64),
+        b if b >= 1 << 10 => format!("{:.1} KB/s", b as f64 / (1 << 10) as f64),
+        b => format!("{b} B/s"),
+    }
+}
+
+fn render_circuits(frame: &mut Frame, area: Rect, app: &App) {
+    let items: Vec<ListItem> = app
+        .circuits
+        .iter()
+        .map(|(id, circuit)| {
+            let hops: Vec<String> = circuit
+                .path
+                .iter()
+                .map(|hop| match app.relays.get(&hop.fp) {
+                    Some(relay) => format!("{} [{}]", relay.nick, relay.country.to_uppercase()),
+                    None => format!("{}…", &hop.fp[..hop.fp.len().min(8)]),
+                })
+                .collect();
+            ListItem::new(format!("{id:>4} {:<8} {}", circuit.status, hops.join(" → ")))
+        })
+        .collect();
+
+    frame.render_widget(
+        List::new(items).block(Block::default().borders(Borders::ALL).title(" circuits ")),
+        area,
+    );
+}
+
+fn render_streams(frame: &mut Frame, area: Rect, app: &App) {
+    let rows: Vec<Row> = app
+        .streams
+        .iter()
+        .map(|(id, s)| Row::new(vec![id.to_string(), s.circ.to_string(), s.status.clone(), s.target.clone()]))
+        .collect();
+
+    let widths = [Constraint::Length(5), Constraint::Length(5), Constraint::Length(11), Constraint::Min(10)];
+    frame.render_widget(
+        Table::new(rows, widths)
+            .header(Row::new(vec!["id", "circ", "status", "target"]).style(Style::default().add_modifier(Modifier::BOLD)))
+            .block(Block::default().borders(Borders::ALL).title(" streams ")),
+        area,
+    );
+}
+
+fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
+    let text = match &app.status {
+        Some(message) => Span::styled(message.clone(), Style::default().fg(Color::Yellow)),
+        None => Span::styled(
+            "q quit  e exit country  n new circuit  p toggle proxy  s strict",
+            Style::default().fg(Color::DarkGray),
+        ),
+    };
+    frame.render_widget(Paragraph::new(Line::from(text)), area);
+}
+
+fn render_picker(frame: &mut Frame, area: Rect, app: &App) {
+    let [_, middle, _] =
+        Layout::vertical([Constraint::Percentage(15), Constraint::Percentage(70), Constraint::Percentage(15)]).areas(area);
+    let [_, popup, _] =
+        Layout::horizontal([Constraint::Percentage(30), Constraint::Percentage(40), Constraint::Percentage(30)]).areas(middle);
+
+    frame.render_widget(Clear, popup);
+
+    let [query_area, list_area] = Layout::vertical([Constraint::Length(3), Constraint::Min(3)]).areas(popup);
+
+    frame.render_widget(
+        Paragraph::new(format!("/{}", app.picker.query))
+            .block(Block::default().borders(Borders::ALL).title(" exit country ")),
+        query_area,
+    );
+
+    let matches = filter_countries(&app.picker.query);
+    let items: Vec<ListItem> = matches
+        .iter()
+        .enumerate()
+        .map(|(i, (code, name))| {
+            let style = if i == app.picker.selected {
+                Style::default().fg(Color::Black).bg(Color::Cyan)
+            } else {
+                Style::default()
+            };
+            ListItem::new(format!("{code}  {name}")).style(style)
+        })
+        .collect();
+
+    frame.render_widget(List::new(items).block(Block::default().borders(Borders::ALL)), list_area);
+}
