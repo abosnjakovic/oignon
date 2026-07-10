@@ -1,5 +1,11 @@
 use std::path::PathBuf;
 
+use anyhow::{bail, Context, Result};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::tcp::OwnedWriteHalf;
+use tokio::net::TcpStream;
+use tokio::sync::mpsc;
+
 /// A complete control-protocol reply. `code` 650 means an asynchronous event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reply {
@@ -139,6 +145,121 @@ fn parse_path(tok: &str) -> Vec<Hop> {
             Some(Hop { fp: fp.to_string(), nick: nick.to_string() })
         })
         .collect()
+}
+
+pub const CONTROL_ADDR: &str = "127.0.0.1:9051";
+
+/// An authenticated control connection. Commands are issued one at a time.
+pub struct Control {
+    write: OwnedWriteHalf,
+    replies: mpsc::Receiver<Reply>,
+}
+
+/// Connect, authenticate via the cookie file, and subscribe to BW/CIRC/STREAM.
+pub async fn connect(addr: &str) -> Result<(Control, mpsc::Receiver<TorEvent>)> {
+    let stream = TcpStream::connect(addr)
+        .await
+        .with_context(|| format!("connecting to Tor control port at {addr}"))?;
+    let (read, write) = stream.into_split();
+
+    let (reply_tx, replies) = mpsc::channel(16);
+    let (event_tx, events) = mpsc::channel(1024);
+    tokio::spawn(reader_task(read, reply_tx, event_tx));
+
+    let mut control = Control { write, replies };
+
+    let info = control.cmd("PROTOCOLINFO 1").await?;
+    let cookie_path = parse_cookie_file(&info.lines)
+        .context("Tor offers no cookie authentication; add `CookieAuthentication 1` to torrc")?;
+    let cookie = std::fs::read(&cookie_path)
+        .with_context(|| format!("reading control cookie at {}", cookie_path.display()))?;
+
+    control
+        .cmd(&format!("AUTHENTICATE {}", hex::encode(cookie)))
+        .await
+        .context("authenticating to the control port")?;
+    control.cmd("SETEVENTS BW CIRC STREAM").await?;
+
+    Ok((control, events))
+}
+
+impl Control {
+    /// Send a command and await its reply. Non-2xx replies are errors.
+    pub async fn cmd(&mut self, command: &str) -> Result<Reply> {
+        self.write.write_all(format!("{command}\r\n").as_bytes()).await?;
+        let reply = self
+            .replies
+            .recv()
+            .await
+            .context("control connection closed")?;
+        if !reply.ok() {
+            bail!("{} {}", reply.code, reply.lines.join(" "));
+        }
+        Ok(reply)
+    }
+
+    /// Look up a relay's nickname, IP and country from its fingerprint.
+    ///
+    /// `GETINFO ns/id/<fp>` returns a consensus entry whose `r` line carries the
+    /// IP; `GETINFO ip-to-country/<ip>` maps it using the GeoIP database Tor ships.
+    pub async fn relay_info(&mut self, fp: &str) -> Result<Relay> {
+        let reply = self.cmd(&format!("GETINFO ns/id/{fp}")).await?;
+        let body = reply
+            .lines
+            .first()
+            .and_then(|l| l.split_once('='))
+            .map(|(_, v)| v)
+            .context("empty ns/id reply")?;
+        let r_line = body
+            .lines()
+            .find(|l| l.starts_with("r "))
+            .context("no `r` line in consensus entry")?;
+        // r <nick> <identity> <digest> <date> <time> <ip> <orport> <dirport>
+        let fields: Vec<&str> = r_line.split(' ').collect();
+        let nick = fields.get(1).context("no nickname")?.to_string();
+        let ip = fields.get(6).context("no address")?.to_string();
+
+        let country = self
+            .cmd(&format!("GETINFO ip-to-country/{ip}"))
+            .await
+            .ok()
+            .and_then(|r| r.lines.first().and_then(|l| l.split_once('=')).map(|(_, v)| v.to_string()))
+            .unwrap_or_else(|| "??".to_string());
+
+        Ok(Relay { nick, ip, country })
+    }
+}
+
+/// Cached per-relay identity. The same guard appears in every circuit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Relay {
+    pub nick: String,
+    pub ip: String,
+    pub country: String,
+}
+
+/// Owns the read half. Splits events from replies until the socket dies.
+async fn reader_task(
+    read: tokio::net::tcp::OwnedReadHalf,
+    reply_tx: mpsc::Sender<Reply>,
+    event_tx: mpsc::Sender<TorEvent>,
+) {
+    let mut lines = BufReader::new(read).lines();
+    let mut framer = Framer::default();
+    while let Ok(Some(line)) = lines.next_line().await {
+        let Some(reply) = framer.push(&line) else { continue };
+        if reply.is_event() {
+            if let Some(event) = reply.lines.first().and_then(|l| parse_event(l)) {
+                if event_tx.send(event).await.is_err() {
+                    break;
+                }
+            }
+        } else if reply_tx.send(reply).await.is_err() {
+            break;
+        }
+    }
+    // Dropping both senders closes the channels. `cmd` then fails with
+    // "control connection closed", and the main loop shows the disconnect.
 }
 
 #[cfg(test)]
