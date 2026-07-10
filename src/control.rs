@@ -87,6 +87,60 @@ pub fn parse_cookie_file(lines: &[String]) -> Option<PathBuf> {
     None
 }
 
+/// One relay in a circuit path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hop {
+    pub fp: String,
+    pub nick: String,
+}
+
+/// The asynchronous events rustor subscribes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TorEvent {
+    Bw { read: u64, written: u64 },
+    Circ { id: u32, status: String, path: Vec<Hop> },
+    Stream { id: u32, status: String, circ: u32, target: String },
+}
+
+/// Parse the payload of a `650` line (the code and separator already stripped).
+pub fn parse_event(line: &str) -> Option<TorEvent> {
+    let mut it = line.split(' ');
+    match it.next()? {
+        "BW" => Some(TorEvent::Bw {
+            read: it.next()?.parse().ok()?,
+            written: it.next()?.parse().ok()?,
+        }),
+        "CIRC" => {
+            let id = it.next()?.parse().ok()?;
+            let status = it.next()?.to_string();
+            // The path is optional: LAUNCHED has none, and the next token is
+            // then a `KEY=VALUE` argument. A path token always starts with '$'.
+            let path = match it.next() {
+                Some(tok) if tok.starts_with('$') => parse_path(tok),
+                _ => Vec::new(),
+            };
+            Some(TorEvent::Circ { id, status, path })
+        }
+        "STREAM" => Some(TorEvent::Stream {
+            id: it.next()?.parse().ok()?,
+            status: it.next()?.to_string(),
+            circ: it.next()?.parse().ok()?,
+            target: it.next()?.to_string(),
+        }),
+        _ => None,
+    }
+}
+
+fn parse_path(tok: &str) -> Vec<Hop> {
+    tok.split(',')
+        .filter_map(|entry| {
+            let entry = entry.strip_prefix('$')?;
+            let (fp, nick) = entry.split_once(['~', '=']).unwrap_or((entry, ""));
+            Some(Hop { fp: fp.to_string(), nick: nick.to_string() })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,5 +232,56 @@ mod tests {
     fn cookie_path_absent_when_auth_is_null() {
         let lines = vec!["AUTH METHODS=NULL".to_string()];
         assert_eq!(parse_cookie_file(&lines), None);
+    }
+
+    #[test]
+    fn parses_bw_event() {
+        assert_eq!(
+            parse_event("BW 1024 2048"),
+            Some(TorEvent::Bw { read: 1024, written: 2048 })
+        );
+    }
+
+    #[test]
+    fn parses_circ_event_with_full_path() {
+        let ev = parse_event("CIRC 5 BUILT $AAA~guard,$BBB~mid,$CCC=exit PURPOSE=GENERAL").unwrap();
+        assert_eq!(
+            ev,
+            TorEvent::Circ {
+                id: 5,
+                status: "BUILT".into(),
+                path: vec![
+                    Hop { fp: "AAA".into(), nick: "guard".into() },
+                    Hop { fp: "BBB".into(), nick: "mid".into() },
+                    Hop { fp: "CCC".into(), nick: "exit".into() },
+                ],
+            }
+        );
+    }
+
+    #[test]
+    fn parses_circ_event_without_path() {
+        assert_eq!(
+            parse_event("CIRC 7 LAUNCHED PURPOSE=GENERAL"),
+            Some(TorEvent::Circ { id: 7, status: "LAUNCHED".into(), path: vec![] })
+        );
+    }
+
+    #[test]
+    fn parses_stream_event() {
+        assert_eq!(
+            parse_event("STREAM 12 SUCCEEDED 5 example.com:443"),
+            Some(TorEvent::Stream {
+                id: 12,
+                status: "SUCCEEDED".into(),
+                circ: 5,
+                target: "example.com:443".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn ignores_unknown_events() {
+        assert_eq!(parse_event("NOTICE something happened"), None);
     }
 }
