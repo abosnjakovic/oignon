@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 /// A complete control-protocol reply. `code` 650 means an asynchronous event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reply {
@@ -68,6 +70,23 @@ impl Framer {
     }
 }
 
+/// Pull the cookie file path out of a `PROTOCOLINFO` reply's `AUTH` line.
+/// Returns `None` when Tor offers no cookie authentication.
+pub fn parse_cookie_file(lines: &[String]) -> Option<PathBuf> {
+    let line = lines.iter().find(|l| l.starts_with("AUTH "))?;
+    let start = line.find("COOKIEFILE=\"")? + "COOKIEFILE=\"".len();
+    let mut out = String::new();
+    let mut chars = line[start..].chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(PathBuf::from(out)),
+            '\\' => out.push(chars.next()?),
+            _ => out.push(c),
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,5 +147,36 @@ mod tests {
         let mut f = Framer::default();
         let r = f.push("515 Authentication failed").unwrap();
         assert!(!r.ok());
+    }
+
+    #[test]
+    fn cookie_path_is_extracted_from_auth_line() {
+        let lines = vec![
+            "PROTOCOLINFO 1".to_string(),
+            r#"AUTH METHODS=COOKIE,SAFECOOKIE COOKIEFILE="/Users/adam/.tor/control_auth_cookie""#.to_string(),
+            "VERSION Tor=\"0.4.9.11\"".to_string(),
+            "OK".to_string(),
+        ];
+        assert_eq!(
+            parse_cookie_file(&lines),
+            Some(PathBuf::from("/Users/adam/.tor/control_auth_cookie"))
+        );
+    }
+
+    #[test]
+    fn cookie_path_handles_spaces_and_escapes() {
+        let lines = vec![
+            r#"AUTH METHODS=COOKIE COOKIEFILE="/Users/adam/Application Support/tor/a\"b""#.to_string(),
+        ];
+        assert_eq!(
+            parse_cookie_file(&lines),
+            Some(PathBuf::from(r#"/Users/adam/Application Support/tor/a"b"#))
+        );
+    }
+
+    #[test]
+    fn cookie_path_absent_when_auth_is_null() {
+        let lines = vec!["AUTH METHODS=NULL".to_string()];
+        assert_eq!(parse_cookie_file(&lines), None);
     }
 }
