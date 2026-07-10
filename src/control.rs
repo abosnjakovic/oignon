@@ -249,10 +249,9 @@ async fn reader_task(
     while let Ok(Some(line)) = lines.next_line().await {
         let Some(reply) = framer.push(&line) else { continue };
         if reply.is_event() {
-            if let Some(event) = reply.lines.first().and_then(|l| parse_event(l)) {
-                if event_tx.send(event).await.is_err() {
-                    break;
-                }
+            let Some(event) = reply.lines.first().and_then(|l| parse_event(l)) else { continue };
+            if event_tx.send(event).await.is_err() {
+                break;
             }
         } else if reply_tx.send(reply).await.is_err() {
             break;
