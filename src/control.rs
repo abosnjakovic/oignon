@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 /// A complete control-protocol reply. `code` 650 means an asynchronous event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reply {
@@ -46,7 +44,9 @@ impl Framer {
         if line.len() < 4 {
             return None;
         }
-        let code: u16 = line[..3].parse().ok()?;
+        // `get` not indexing: byte 3 may fall inside a multi-byte char, which
+        // would panic on a slice; `get` returns None and we drop the line.
+        let code: u16 = line.get(..3)?.parse().ok()?;
         let sep = line.as_bytes()[3] as char;
         let rest = &line[4..];
 
@@ -113,6 +113,14 @@ mod tests {
         let reply = f.push("250 OK").expect("reply is unaffected by the event");
         assert_eq!(reply.code, 250);
         assert!(!reply.is_event());
+    }
+
+    /// A status line whose byte 3 falls inside a multi-byte character must be
+    /// rejected, not panic. `é` occupies bytes 2..4 of "25é OK".
+    #[test]
+    fn non_ascii_status_line_is_rejected_not_panicking() {
+        let mut f = Framer::default();
+        assert_eq!(f.push("25é OK"), None);
     }
 
     #[test]
