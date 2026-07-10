@@ -10,3 +10,6 @@ futures = "0.3"
 hex = "0.4"
 ratatui = "0.30"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util", "macros", "rt"] }

@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -149,10 +150,15 @@ fn parse_path(tok: &str) -> Vec<Hop> {
 
 pub const CONTROL_ADDR: &str = "127.0.0.1:9051";
 
+/// Tor answers control commands in milliseconds. Ten seconds means the
+/// connection is blackholed, not slow.
+const CMD_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// An authenticated control connection. Commands are issued one at a time.
 pub struct Control {
     write: OwnedWriteHalf,
     replies: mpsc::Receiver<Reply>,
+    dead: bool,
 }
 
 /// Connect, authenticate via the cookie file, and subscribe to BW/CIRC/STREAM.
@@ -164,10 +170,23 @@ pub async fn connect(addr: &str) -> Result<(Control, mpsc::Receiver<TorEvent>)> 
 
     let (reply_tx, replies) = mpsc::channel(16);
     let (event_tx, events) = mpsc::channel(1024);
-    tokio::spawn(reader_task(read, reply_tx, event_tx));
+    let reader = tokio::spawn(reader_task(read, reply_tx, event_tx));
 
-    let mut control = Control { write, replies };
+    let mut control = Control { write, replies, dead: false };
 
+    // The reader task owns the read half. If the handshake fails we must abort
+    // it, or a retrying caller leaks a task and a socket per attempt.
+    match handshake(&mut control).await {
+        Ok(()) => Ok((control, events)),
+        Err(error) => {
+            reader.abort();
+            Err(error)
+        }
+    }
+}
+
+/// Authenticate with the cookie and subscribe to the events we render.
+async fn handshake(control: &mut Control) -> Result<()> {
     let info = control.cmd("PROTOCOLINFO 1").await?;
     let cookie_path = parse_cookie_file(&info.lines)
         .context("Tor offers no cookie authentication; add `CookieAuthentication 1` to torrc")?;
@@ -179,19 +198,34 @@ pub async fn connect(addr: &str) -> Result<(Control, mpsc::Receiver<TorEvent>)> 
         .await
         .context("authenticating to the control port")?;
     control.cmd("SETEVENTS BW CIRC STREAM").await?;
-
-    Ok((control, events))
+    Ok(())
 }
 
 impl Control {
     /// Send a command and await its reply. Non-2xx replies are errors.
+    ///
+    /// A timeout or I/O failure poisons the connection: the command may already
+    /// have reached Tor, so its late reply would desynchronise the next `cmd`.
+    /// A poisoned `Control` must be dropped and replaced, not reused.
     pub async fn cmd(&mut self, command: &str) -> Result<Reply> {
-        self.write.write_all(format!("{command}\r\n").as_bytes()).await?;
-        let reply = self
-            .replies
-            .recv()
-            .await
-            .context("control connection closed")?;
+        if self.dead {
+            bail!("control connection closed");
+        }
+        if let Err(error) = self.write.write_all(format!("{command}\r\n").as_bytes()).await {
+            self.dead = true;
+            return Err(error).context("control connection closed");
+        }
+        let reply = match tokio::time::timeout(CMD_TIMEOUT, self.replies.recv()).await {
+            Ok(Some(reply)) => reply,
+            Ok(None) => {
+                self.dead = true;
+                bail!("control connection closed");
+            }
+            Err(_) => {
+                self.dead = true;
+                bail!("control connection closed: `{command}` timed out after {CMD_TIMEOUT:?}");
+            }
+        };
         if !reply.ok() {
             bail!("{} {}", reply.code, reply.lines.join(" "));
         }
@@ -264,6 +298,39 @@ async fn reader_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::net::TcpListener;
+
+    /// A blackholed connection — Tor accepts the command and never replies —
+    /// must time out rather than wedge the caller forever, and must poison the
+    /// connection so a late reply cannot be mistaken for the next command's.
+    #[tokio::test(start_paused = true)]
+    async fn cmd_times_out_and_poisons_the_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (_socket, _) = listener.accept().await.unwrap();
+            std::future::pending::<()>().await;
+        });
+
+        let stream = TcpStream::connect(addr).await.unwrap();
+        let (_read, write) = stream.into_split();
+        // Held open deliberately: dropping it would close the channel and test
+        // the `Ok(None)` branch instead of the timeout.
+        let (_reply_tx, replies) = mpsc::channel(16);
+        let mut control = Control { write, replies, dead: false };
+
+        let error = control.cmd("GETINFO version").await.unwrap_err().to_string();
+        assert!(error.contains("timed out"), "got: {error}");
+        assert!(
+            error.contains("control connection closed"),
+            "the main loop matches on this substring: {error}"
+        );
+
+        // Poisoned: the second command must be refused up front, not sent and
+        // timed out again. Absence of "timed out" is what proves `dead` is set.
+        let error = control.cmd("GETINFO version").await.unwrap_err().to_string();
+        assert_eq!(error, "control connection closed", "poisoning must short-circuit");
+    }
 
     #[test]
     fn single_line_reply() {
