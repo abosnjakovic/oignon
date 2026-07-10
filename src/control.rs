@@ -74,9 +74,9 @@ impl Framer {
 /// Returns `None` when Tor offers no cookie authentication.
 pub fn parse_cookie_file(lines: &[String]) -> Option<PathBuf> {
     let line = lines.iter().find(|l| l.starts_with("AUTH "))?;
-    let start = line.find("COOKIEFILE=\"")? + "COOKIEFILE=\"".len();
+    let (_, quoted) = line.split_once("COOKIEFILE=\"")?;
     let mut out = String::new();
-    let mut chars = line[start..].chars();
+    let mut chars = quoted.chars();
     while let Some(c) = chars.next() {
         match c {
             '"' => return Some(PathBuf::from(out)),
@@ -254,6 +254,25 @@ mod tests {
                     Hop { fp: "AAA".into(), nick: "guard".into() },
                     Hop { fp: "BBB".into(), nick: "mid".into() },
                     Hop { fp: "CCC".into(), nick: "exit".into() },
+                ],
+            }
+        );
+    }
+
+    /// Tor omits the nickname for an unnamed relay, so a bare `$FINGERPRINT`
+    /// entry is legitimate and must yield an empty nick rather than being
+    /// dropped — dropping it would silently shorten the circuit path.
+    #[test]
+    fn parses_circ_path_entry_without_a_nickname() {
+        let ev = parse_event("CIRC 5 BUILT $AAA,$BBB~mid PURPOSE=GENERAL").unwrap();
+        assert_eq!(
+            ev,
+            TorEvent::Circ {
+                id: 5,
+                status: "BUILT".into(),
+                path: vec![
+                    Hop { fp: "AAA".into(), nick: String::new() },
+                    Hop { fp: "BBB".into(), nick: "mid".into() },
                 ],
             }
         );
