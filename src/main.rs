@@ -78,16 +78,28 @@ async fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                         handle_key(key.code, &mut app, &mut conn).await;
                     }
             }
-            // When the connection is down the channel is closed, `recv` yields
-            // None, the pattern fails, and tokio disables this branch for the
-            // current select — it does not spin.
-            Some(event) = events.recv() => {
-                let is_circ = matches!(event, TorEvent::Circ { .. });
-                app.apply(event);
-                if is_circ
-                    && let Err(message) = fill_relay_cache(&mut app, &mut conn).await {
-                        app.status = Some(message);
+            // Guarded to `Up`: while `Down`, `events` is a closed placeholder
+            // that yields None forever, which would spin the loop. While `Up`, a
+            // None means the reader task exited — the control connection dropped
+            // with no command in flight — so we must surface it, or a Tor that
+            // dies while the user is idle would leave the header reading
+            // "connected" indefinitely.
+            maybe_event = events.recv(), if matches!(conn, Conn::Up(_)) => {
+                match maybe_event {
+                    Some(event) => {
+                        let is_circ = matches!(event, TorEvent::Circ { .. });
+                        app.apply(event);
+                        if is_circ
+                            && let Err(message) = fill_relay_cache(&mut app, &mut conn).await {
+                                app.status = Some(message);
+                            }
                     }
+                    None => {
+                        conn = Conn::down_now();
+                        app.connected = false;
+                        app.status = Some("control connection closed".into());
+                    }
+                }
             }
             _ = tick.tick() => {
                 if let Conn::Down { retry_at, backoff } = conn {
