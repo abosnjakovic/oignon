@@ -169,7 +169,7 @@ from onionoo and cached to disk is the obvious follow-up, and is out of scope he
 | Circuit | `CIRC` events + geo cache | Guard, middle, exit — nickname and country per hop |
 | Country picker | Static list | Searchable; applies `SETCONF` + `NEWNYM` |
 | Streams | `STREAM` events | Target host mapped to its circuit |
-| Proxy state | `networksetup -getsocksfirewallproxy Wi-Fi` | Read on tick, toggled on keypress |
+| Proxy state | `networksetup -getsocksfirewallproxy Wi-Fi` | Read at startup and re-read after each toggle, not per tick — shelling out ten times a second would be wasteful |
 
 ## Network configuration
 

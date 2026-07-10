@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 
 /// Samples retained for the bandwidth sparkline. Tor emits one BW event per
 /// second, so this is two minutes of history.
-pub const BW_HISTORY: usize = 120;
+const BW_HISTORY: usize = 120;
 
 /// Which pane owns the keyboard.
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -98,7 +98,7 @@ impl App {
 /// The control protocol cannot report how many exits each country has, so no
 /// counts are shown. If a country has no usable exit, Tor silently falls back
 /// to another unless `StrictNodes` is set.
-pub const COUNTRIES: &[(&str, &str)] = &[
+const COUNTRIES: &[(&str, &str)] = &[
     ("at", "Austria"),
     ("au", "Australia"),
     ("be", "Belgium"),
