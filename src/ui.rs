@@ -35,7 +35,16 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
         ("DISCONNECTED — reconnecting", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD))
     };
     let proxy = if app.proxy_on { "proxy on" } else { "proxy off" };
-    let country = app.exit_country.as_deref().unwrap_or("any");
+
+    // The relay traffic actually exits through — not the configured wish.
+    let exit = match app.current_exit() {
+        Some(fp) => match app.relays.get(fp) {
+            Some(relay) => format!("{} [{}] {}", relay.nick, relay.country.to_uppercase(), relay.ip),
+            None => format!("{}…", fp.get(..8).unwrap_or(fp)),
+        },
+        None => "none".into(),
+    };
+    let want = app.exit_country.as_deref().unwrap_or("any");
     let strict = if app.strict { " strict" } else { "" };
 
     let line = Line::from(vec![
@@ -43,7 +52,9 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
         Span::raw("  │  "),
         Span::styled(proxy, if app.proxy_on { Style::default().fg(Color::Green) } else { Style::default().fg(Color::DarkGray) }),
         Span::raw("  │  exit: "),
-        Span::styled(country, Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled(exit, Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+        Span::raw("  want: "),
+        Span::styled(want.to_string(), Style::default().add_modifier(Modifier::BOLD)),
         Span::styled(strict, Style::default().fg(Color::Yellow)),
     ]);
     frame.render_widget(
