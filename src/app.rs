@@ -91,6 +91,28 @@ impl App {
         out.dedup();
         out
     }
+
+    /// Fingerprint of the exit relay traffic currently uses.
+    ///
+    /// Prefers the newest stream's circuit — that is where traffic actually
+    /// flows — and falls back to the newest BUILT circuit. `None` when
+    /// neither exists.
+    pub fn current_exit(&self) -> Option<&str> {
+        let stream_circuit = self
+            .streams
+            .values()
+            .next_back()
+            .and_then(|s| self.circuits.get(&s.circ));
+        let newest_built = self
+            .circuits
+            .values()
+            .rev()
+            .find(|c| c.status == "BUILT");
+        stream_circuit
+            .or(newest_built)
+            .and_then(|c| c.path.last())
+            .map(|hop| hop.fp.as_str())
+    }
 }
 
 /// Exit countries offered by the picker.
@@ -210,6 +232,72 @@ mod tests {
 
         app.relays.insert("AAA".into(), Relay { nick: "guard".into(), ip: "1.2.3.4".into(), country: "de".into() });
         assert_eq!(app.unknown_fingerprints(), vec!["BBB".to_string()]);
+    }
+
+    /// The exit shown must be the one traffic uses: the newest stream's
+    /// circuit beats a newer circuit no stream is attached to.
+    #[test]
+    fn current_exit_prefers_stream_circuit_over_newer_idle_circuit() {
+        let mut app = App::default();
+        app.apply(TorEvent::Circ {
+            id: 1,
+            status: "BUILT".into(),
+            path: vec![
+                Hop { fp: "GUARD1".into(), nick: "g1".into() },
+                Hop { fp: "EXIT1".into(), nick: "e1".into() },
+            ],
+        });
+        app.apply(TorEvent::Circ {
+            id: 2,
+            status: "BUILT".into(),
+            path: vec![
+                Hop { fp: "GUARD2".into(), nick: "g2".into() },
+                Hop { fp: "EXIT2".into(), nick: "e2".into() },
+            ],
+        });
+        app.apply(TorEvent::Stream { id: 7, status: "SUCCEEDED".into(), circ: 1, target: "a.com:443".into() });
+        assert_eq!(app.current_exit(), Some("EXIT1"));
+    }
+
+    #[test]
+    fn current_exit_falls_back_to_newest_built_circuit_without_streams() {
+        let mut app = App::default();
+        app.apply(TorEvent::Circ {
+            id: 1,
+            status: "BUILT".into(),
+            path: vec![Hop { fp: "EXIT1".into(), nick: "e1".into() }],
+        });
+        app.apply(TorEvent::Circ {
+            id: 2,
+            status: "BUILT".into(),
+            path: vec![Hop { fp: "EXIT2".into(), nick: "e2".into() }],
+        });
+        // EXTENDED circuits are not usable exits yet.
+        app.apply(TorEvent::Circ {
+            id: 3,
+            status: "EXTENDED".into(),
+            path: vec![Hop { fp: "EXIT3".into(), nick: "e3".into() }],
+        });
+        assert_eq!(app.current_exit(), Some("EXIT2"));
+    }
+
+    #[test]
+    fn current_exit_is_none_with_no_circuits() {
+        assert_eq!(App::default().current_exit(), None);
+    }
+
+    /// A stream can reference a circuit rustor never saw (raced a CLOSED).
+    /// That must not hide a perfectly good BUILT circuit.
+    #[test]
+    fn current_exit_with_unknown_stream_circuit_falls_back_to_built() {
+        let mut app = App::default();
+        app.apply(TorEvent::Circ {
+            id: 2,
+            status: "BUILT".into(),
+            path: vec![Hop { fp: "EXIT2".into(), nick: "e2".into() }],
+        });
+        app.apply(TorEvent::Stream { id: 7, status: "SUCCEEDED".into(), circ: 99, target: "a.com:443".into() });
+        assert_eq!(app.current_exit(), Some("EXIT2"));
     }
 
     #[test]
