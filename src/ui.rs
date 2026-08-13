@@ -26,6 +26,10 @@ pub fn render(frame: &mut Frame, app: &App) {
     if app.focus == Focus::Picker {
         render_picker(frame, frame.area(), app);
     }
+
+    if app.show_help {
+        render_help(frame, frame.area());
+    }
 }
 
 fn render_header(frame: &mut Frame, area: Rect, app: &App) {
@@ -140,7 +144,7 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
     let text = match &app.status {
         Some(message) => Span::styled(message.clone(), Style::default().fg(Color::Yellow)),
         None => Span::styled(
-            "q quit  e exit country  n new circuit  p toggle proxy  s strict",
+            "q quit  e exit country  n new circuit  p toggle proxy  s strict  ? help",
             Style::default().fg(Color::DarkGray),
         ),
     };
@@ -178,4 +182,38 @@ fn render_picker(frame: &mut Frame, area: Rect, app: &App) {
         .collect();
 
     frame.render_widget(List::new(items).block(Block::default().borders(Borders::ALL)), list_area);
+}
+
+/// Keybinds shown by the `?` overlay. Wording matches the README key table.
+const HELP: &[(&str, &str)] = &[
+    ("q / Esc", "quit (Tor keeps running)"),
+    ("e", "choose exit country"),
+    ("n", "new circuit (SIGNAL NEWNYM)"),
+    ("p", "toggle the Wi-Fi SOCKS proxy"),
+    ("s", "toggle StrictNodes"),
+    ("?", "this help"),
+];
+
+fn render_help(frame: &mut Frame, area: Rect) {
+    let height = HELP.len() as u16 + 2; // + borders
+    let [_, middle, _] =
+        Layout::vertical([Constraint::Fill(1), Constraint::Length(height), Constraint::Fill(1)]).areas(area);
+    let [_, popup, _] =
+        Layout::horizontal([Constraint::Percentage(25), Constraint::Percentage(50), Constraint::Percentage(25)]).areas(middle);
+
+    frame.render_widget(Clear, popup);
+
+    let lines: Vec<Line> = HELP
+        .iter()
+        .map(|(key, action)| {
+            Line::from(vec![
+                Span::styled(format!("{key:>7}  "), Style::default().fg(Color::Cyan)),
+                Span::raw(*action),
+            ])
+        })
+        .collect();
+    frame.render_widget(
+        Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(" keys ")),
+        popup,
+    );
 }

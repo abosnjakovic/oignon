@@ -49,6 +49,7 @@ pub struct App {
     pub focus: Focus,
     pub picker: Picker,
     pub quit: bool,
+    pub show_help: bool,
 }
 
 impl App {

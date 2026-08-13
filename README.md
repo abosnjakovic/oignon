@@ -35,6 +35,7 @@ without touching the terminal.
 | `n` | new circuit (`SIGNAL NEWNYM`) |
 | `p` | toggle the Wi-Fi SOCKS proxy |
 | `s` | toggle `StrictNodes` |
+| `?` | help overlay (any key closes) |
 
 In the country picker: type to filter, Up/Down to move, Enter to apply, Esc to
 cancel.

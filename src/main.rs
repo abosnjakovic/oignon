@@ -161,6 +161,11 @@ async fn handle_key(code: KeyCode, app: &mut App, conn: &mut Conn) {
         handle_picker_key(code, app, conn).await;
         return;
     }
+    // Help swallows the next keypress — any key closes it, including `?`.
+    if app.show_help {
+        app.show_help = false;
+        return;
+    }
     match code {
         KeyCode::Char('q') | KeyCode::Esc => app.quit = true,
         KeyCode::Char('e') => {
@@ -187,6 +192,7 @@ async fn handle_key(code: KeyCode, app: &mut App, conn: &mut Conn) {
             // Re-read rather than assume the write took effect.
             app.proxy_on = proxy::is_enabled().unwrap_or(app.proxy_on);
         }
+        KeyCode::Char('?') => app.show_help = true,
         _ => {}
     }
 }
