@@ -5,7 +5,7 @@ mod ui;
 
 use anyhow::Result;
 use app::{filter_countries, App, Focus};
-use control::{connect, Control, TorEvent, CONTROL_ADDR};
+use control::{connect, parse_exit_conf, Control, TorEvent, CONTROL_ADDR};
 use crossterm::event::{Event, EventStream, KeyCode, KeyEventKind};
 use futures::StreamExt;
 use std::time::Duration;
@@ -55,8 +55,9 @@ async fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
     };
 
     let (mut conn, mut events) = match connect(CONTROL_ADDR).await {
-        Ok((control, events)) => {
+        Ok((mut control, events)) => {
             app.connected = true;
+            read_exit_conf(&mut app, &mut control).await;
             (Conn::Up(control), events)
         }
         Err(error) => {
@@ -106,11 +107,13 @@ async fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                     app.connected = false;
                     if Instant::now() >= retry_at {
                         match connect(CONTROL_ADDR).await {
-                            Ok((control, new_events)) => {
-                                conn = Conn::Up(control);
-                                events = new_events;
+                            Ok((mut control, new_events)) => {
+                                app.on_reconnect();
                                 app.connected = true;
                                 app.status = None;
+                                read_exit_conf(&mut app, &mut control).await;
+                                conn = Conn::Up(control);
+                                events = new_events;
                             }
                             Err(error) => {
                                 app.status = Some(format!("reconnect failed: {error}"));
@@ -123,6 +126,16 @@ async fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Read the exit config Tor already has, so the header's `want:` starts
+/// truthful instead of assuming defaults. A restarted Tor also re-reads
+/// torrc, so this runs on every (re)connect.
+async fn read_exit_conf(app: &mut App, control: &mut Control) {
+    match control.cmd("GETCONF ExitNodes StrictNodes").await {
+        Ok(reply) => (app.exit_country, app.strict) = parse_exit_conf(&reply.lines),
+        Err(error) => app.status = Some(format!("GETCONF failed: {error}")),
+    }
 }
 
 /// Resolve nickname and country for any fingerprint we have not seen.

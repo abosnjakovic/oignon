@@ -94,6 +94,25 @@ pub fn parse_cookie_file(lines: &[String]) -> Option<PathBuf> {
     None
 }
 
+/// Parse `GETCONF ExitNodes StrictNodes` lines into the configured exit
+/// country and strictness.
+///
+/// A set value comes back as `ExitNodes={de}` (braces per entry, commas
+/// between); an unset key comes back bare, without `=`.
+pub fn parse_exit_conf(lines: &[String]) -> (Option<String>, bool) {
+    let mut country = None;
+    let mut strict = false;
+    for line in lines {
+        if let Some(v) = line.strip_prefix("ExitNodes=") {
+            let v: String = v.chars().filter(|c| !matches!(c, '{' | '}')).collect();
+            country = (!v.is_empty()).then_some(v);
+        } else if let Some(v) = line.strip_prefix("StrictNodes=") {
+            strict = v == "1";
+        }
+    }
+    (country, strict)
+}
+
 /// One relay in a circuit path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hop {
@@ -419,6 +438,26 @@ mod tests {
     fn cookie_path_absent_when_auth_is_null() {
         let lines = vec!["AUTH METHODS=NULL".to_string()];
         assert_eq!(parse_cookie_file(&lines), None);
+    }
+
+    #[test]
+    fn exit_conf_with_country_and_strict() {
+        let lines = vec!["ExitNodes={de}".to_string(), "StrictNodes=1".to_string()];
+        assert_eq!(parse_exit_conf(&lines), (Some("de".into()), true));
+    }
+
+    /// Unset keys come back bare, without `=` — that is "no exit configured",
+    /// not an empty country.
+    #[test]
+    fn exit_conf_unset_keys_are_none_and_false() {
+        let lines = vec!["ExitNodes".to_string(), "StrictNodes=0".to_string()];
+        assert_eq!(parse_exit_conf(&lines), (None, false));
+    }
+
+    #[test]
+    fn exit_conf_multiple_countries_join_with_comma() {
+        let lines = vec!["ExitNodes={de},{ch}".to_string()];
+        assert_eq!(parse_exit_conf(&lines), (Some("de,ch".into()), false));
     }
 
     #[test]

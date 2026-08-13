@@ -93,17 +93,30 @@ impl App {
         out
     }
 
+    /// Forget per-connection state after a reconnect.
+    ///
+    /// Circuit and stream IDs are meaningless across control connections, and
+    /// their CLOSED events were missed while down — keeping them would show
+    /// ghost circuits forever. The relay cache is keyed by fingerprint and
+    /// stays valid.
+    pub fn on_reconnect(&mut self) {
+        self.circuits.clear();
+        self.streams.clear();
+    }
+
     /// Fingerprint of the exit relay traffic currently uses.
     ///
     /// Prefers the newest stream's circuit — that is where traffic actually
     /// flows — and falls back to the newest BUILT circuit. `None` when
     /// neither exists.
     pub fn current_exit(&self) -> Option<&str> {
+        // Newest first, skipping streams that are unattached (`circ` 0) or
+        // point at a circuit we never saw.
         let stream_circuit = self
             .streams
             .values()
-            .next_back()
-            .and_then(|s| self.circuits.get(&s.circ));
+            .rev()
+            .find_map(|s| self.circuits.get(&s.circ));
         let newest_built = self
             .circuits
             .values()
@@ -287,6 +300,26 @@ mod tests {
         assert_eq!(App::default().current_exit(), None);
     }
 
+    /// A brand-new stream is unattached (`circ` 0) until Tor picks a circuit.
+    /// It must not hide the circuit that older, attached streams still use.
+    #[test]
+    fn current_exit_skips_unattached_streams() {
+        let mut app = App::default();
+        app.apply(TorEvent::Circ {
+            id: 1,
+            status: "BUILT".into(),
+            path: vec![Hop { fp: "EXIT1".into(), nick: "e1".into() }],
+        });
+        app.apply(TorEvent::Circ {
+            id: 2,
+            status: "BUILT".into(),
+            path: vec![Hop { fp: "EXIT2".into(), nick: "e2".into() }],
+        });
+        app.apply(TorEvent::Stream { id: 7, status: "SUCCEEDED".into(), circ: 1, target: "a.com:443".into() });
+        app.apply(TorEvent::Stream { id: 8, status: "NEW".into(), circ: 0, target: "b.com:443".into() });
+        assert_eq!(app.current_exit(), Some("EXIT1"));
+    }
+
     /// A stream can reference a circuit rustor never saw (raced a CLOSED).
     /// That must not hide a perfectly good BUILT circuit.
     #[test]
@@ -299,6 +332,28 @@ mod tests {
         });
         app.apply(TorEvent::Stream { id: 7, status: "SUCCEEDED".into(), circ: 99, target: "a.com:443".into() });
         assert_eq!(app.current_exit(), Some("EXIT2"));
+    }
+
+    /// Reconnect must drop circuits and streams (their CLOSED events were
+    /// missed while down) but keep the relay cache (keyed by fingerprint,
+    /// still valid).
+    #[test]
+    fn reconnect_clears_circuits_and_streams_but_keeps_relays() {
+        let mut app = App::default();
+        app.apply(TorEvent::Circ {
+            id: 5,
+            status: "BUILT".into(),
+            path: vec![Hop { fp: "AAA".into(), nick: "g".into() }],
+        });
+        app.apply(TorEvent::Stream { id: 1, status: "SUCCEEDED".into(), circ: 5, target: "a.com:443".into() });
+        app.relays.insert("AAA".into(), Relay { nick: "g".into(), ip: "1.2.3.4".into(), country: "de".into() });
+
+        app.on_reconnect();
+
+        assert!(app.circuits.is_empty());
+        assert!(app.streams.is_empty());
+        assert_eq!(app.relays.len(), 1);
+        assert_eq!(app.current_exit(), None);
     }
 
     #[test]
