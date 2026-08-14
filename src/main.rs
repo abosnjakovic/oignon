@@ -5,31 +5,40 @@ mod proxy;
 mod ui;
 
 use anyhow::Result;
-use app::{filter_countries, App, Focus};
-use control::{connect, parse_circuit_status, parse_exit_conf, Control, TorEvent, CONTROL_ADDR};
-use daemon::Daemon;
+use app::{App, Focus, filter_countries};
+use control::{CONTROL_ADDR, Control, TorEvent, connect, parse_circuit_status, parse_exit_conf};
 use crossterm::event::{Event, EventStream, KeyCode, KeyEventKind};
+use daemon::Daemon;
 use futures::StreamExt;
 use std::time::Duration;
 use tokio::sync::mpsc;
-use tokio::time::{interval, Instant};
+use tokio::time::{Instant, interval};
 
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
 enum Conn {
     Up(Control),
-    Down { retry_at: Instant, backoff: Duration },
+    Down {
+        retry_at: Instant,
+        backoff: Duration,
+    },
 }
 
 impl Conn {
     fn down_now() -> Self {
-        Conn::Down { retry_at: Instant::now(), backoff: Duration::from_millis(500) }
+        Conn::Down {
+            retry_at: Instant::now(),
+            backoff: Duration::from_millis(500),
+        }
     }
 
     /// Back off, doubling up to MAX_BACKOFF.
     fn backed_off(backoff: Duration) -> Self {
         let next = (backoff * 2).min(MAX_BACKOFF);
-        Conn::Down { retry_at: Instant::now() + backoff, backoff: next }
+        Conn::Down {
+            retry_at: Instant::now() + backoff,
+            backoff: next,
+        }
     }
 }
 
@@ -68,7 +77,9 @@ async fn main() -> Result<()> {
                 let mut line = String::new();
                 let _ = std::io::stdin().read_line(&mut line);
                 if !line.trim().eq_ignore_ascii_case("y") {
-                    eprintln!("tor is required. Install it yourself (e.g. `nix profile install nixpkgs#tor`) or answer y.");
+                    eprintln!(
+                        "tor is required. Install it yourself (e.g. `nix profile install nixpkgs#tor`) or answer y."
+                    );
                     std::process::exit(1);
                 }
                 match daemon::install_tor(&home).await {
@@ -79,7 +90,10 @@ async fn main() -> Result<()> {
                     }
                 }
             }
-            match daemon::start(tor_bin.as_deref().expect("resolved or installed above"), country.as_deref()) {
+            match daemon::start(
+                tor_bin.as_deref().expect("resolved or installed above"),
+                country.as_deref(),
+            ) {
                 Ok(d) => d,
                 Err(error) => {
                     eprintln!("starting tor: {error:#}");
@@ -260,7 +274,9 @@ async fn seed_circuits(app: &mut App, control: &mut Control) {
 /// in `command` — otherwise a dead socket discovered during a geo lookup would
 /// only ever surface as a status line.
 async fn fill_relay_cache(app: &mut App, conn: &mut Conn) -> Result<(), String> {
-    let Conn::Up(control) = conn else { return Ok(()) };
+    let Conn::Up(control) = conn else {
+        return Ok(());
+    };
 
     let mut failure = None;
     for fp in app.unknown_fingerprints() {
@@ -277,7 +293,9 @@ async fn fill_relay_cache(app: &mut App, conn: &mut Conn) -> Result<(), String> 
         }
     }
 
-    let Some(message) = failure else { return Ok(()) };
+    let Some(message) = failure else {
+        return Ok(());
+    };
     if message.contains("control connection closed") {
         *conn = Conn::down_now();
         app.connected = false;
@@ -318,7 +336,18 @@ async fn handle_key(
         KeyCode::Char('s') => {
             let strict = !app.strict;
             let cmd = format!("SETCONF StrictNodes={}", if strict { 1 } else { 0 });
-            if command(app, conn, &cmd, if strict { "strict exits on" } else { "strict exits off" }).await {
+            if command(
+                app,
+                conn,
+                &cmd,
+                if strict {
+                    "strict exits on"
+                } else {
+                    "strict exits off"
+                },
+            )
+            .await
+            {
                 app.strict = strict;
             }
         }
@@ -378,7 +407,9 @@ async fn handle_picker_key(
     let matches = filter_countries(&app.picker.query);
     match code {
         KeyCode::Esc => app.focus = Focus::Main,
-        KeyCode::Down => app.picker.selected = (app.picker.selected + 1).min(matches.len().saturating_sub(1)),
+        KeyCode::Down => {
+            app.picker.selected = (app.picker.selected + 1).min(matches.len().saturating_sub(1))
+        }
         KeyCode::Up => app.picker.selected = app.picker.selected.saturating_sub(1),
         KeyCode::Backspace => {
             app.picker.query.pop();
@@ -389,7 +420,9 @@ async fn handle_picker_key(
             app.picker.selected = 0;
         }
         KeyCode::Enter => {
-            let Some((code, name)) = matches.get(app.picker.selected).copied() else { return };
+            let Some((code, name)) = matches.get(app.picker.selected).copied() else {
+                return;
+            };
             // SETCONF alone leaves existing circuits on their old exit.
             // NEWNYM forces new streams onto new circuits.
             let set = format!("SETCONF ExitNodes={{{code}}}");

@@ -73,11 +73,23 @@ impl App {
                     self.circuits.insert(id, Circuit { status, path });
                 }
             }
-            TorEvent::Stream { id, status, circ, target } => {
+            TorEvent::Stream {
+                id,
+                status,
+                circ,
+                target,
+            } => {
                 if matches!(status.as_str(), "CLOSED" | "FAILED") {
                     self.streams.remove(&id);
                 } else {
-                    self.streams.insert(id, StreamRow { status, circ, target });
+                    self.streams.insert(
+                        id,
+                        StreamRow {
+                            status,
+                            circ,
+                            target,
+                        },
+                    );
                 }
             }
         }
@@ -121,11 +133,7 @@ impl App {
             .values()
             .rev()
             .find_map(|s| self.circuits.get(&s.circ));
-        let newest_built = self
-            .circuits
-            .values()
-            .rev()
-            .find(|c| c.status == "BUILT");
+        let newest_built = self.circuits.values().rev().find(|c| c.status == "BUILT");
         stream_circuit
             .or(newest_built)
             .and_then(|c| c.path.last())
@@ -204,7 +212,10 @@ mod tests {
     fn bandwidth_history_is_bounded_and_drops_oldest() {
         let mut app = App::default();
         for i in 0..(BW_HISTORY as u64 + 10) {
-            app.apply(TorEvent::Bw { read: i, written: 0 });
+            app.apply(TorEvent::Bw {
+                read: i,
+                written: 0,
+            });
         }
         assert_eq!(app.bw.len(), BW_HISTORY);
         // The first 10 samples were evicted, so the oldest surviving read is 10.
@@ -215,21 +226,45 @@ mod tests {
     #[test]
     fn built_circuit_is_stored_and_closed_circuit_is_removed() {
         let mut app = App::default();
-        let path = vec![Hop { fp: "AAA".into(), nick: "guard".into() }];
-        app.apply(TorEvent::Circ { id: 5, status: "BUILT".into(), path: path.clone() });
+        let path = vec![Hop {
+            fp: "AAA".into(),
+            nick: "guard".into(),
+        }];
+        app.apply(TorEvent::Circ {
+            id: 5,
+            status: "BUILT".into(),
+            path: path.clone(),
+        });
         assert_eq!(app.circuits.len(), 1);
         assert_eq!(app.circuits[&5].path, path);
 
-        app.apply(TorEvent::Circ { id: 5, status: "CLOSED".into(), path });
-        assert!(app.circuits.is_empty(), "a CLOSED circuit must not linger in the UI");
+        app.apply(TorEvent::Circ {
+            id: 5,
+            status: "CLOSED".into(),
+            path,
+        });
+        assert!(
+            app.circuits.is_empty(),
+            "a CLOSED circuit must not linger in the UI"
+        );
     }
 
     #[test]
     fn failed_stream_is_removed() {
         let mut app = App::default();
-        app.apply(TorEvent::Stream { id: 1, status: "SUCCEEDED".into(), circ: 5, target: "a.com:443".into() });
+        app.apply(TorEvent::Stream {
+            id: 1,
+            status: "SUCCEEDED".into(),
+            circ: 5,
+            target: "a.com:443".into(),
+        });
         assert_eq!(app.streams.len(), 1);
-        app.apply(TorEvent::Stream { id: 1, status: "FAILED".into(), circ: 5, target: "a.com:443".into() });
+        app.apply(TorEvent::Stream {
+            id: 1,
+            status: "FAILED".into(),
+            circ: 5,
+            target: "a.com:443".into(),
+        });
         assert!(app.streams.is_empty());
     }
 
@@ -242,13 +277,29 @@ mod tests {
             id: 5,
             status: "BUILT".into(),
             path: vec![
-                Hop { fp: "AAA".into(), nick: "guard".into() },
-                Hop { fp: "BBB".into(), nick: "exit".into() },
+                Hop {
+                    fp: "AAA".into(),
+                    nick: "guard".into(),
+                },
+                Hop {
+                    fp: "BBB".into(),
+                    nick: "exit".into(),
+                },
             ],
         });
-        assert_eq!(app.unknown_fingerprints(), vec!["AAA".to_string(), "BBB".to_string()]);
+        assert_eq!(
+            app.unknown_fingerprints(),
+            vec!["AAA".to_string(), "BBB".to_string()]
+        );
 
-        app.relays.insert("AAA".into(), Relay { nick: "guard".into(), ip: "1.2.3.4".into(), country: "de".into() });
+        app.relays.insert(
+            "AAA".into(),
+            Relay {
+                nick: "guard".into(),
+                ip: "1.2.3.4".into(),
+                country: "de".into(),
+            },
+        );
         assert_eq!(app.unknown_fingerprints(), vec!["BBB".to_string()]);
     }
 
@@ -261,19 +312,36 @@ mod tests {
             id: 1,
             status: "BUILT".into(),
             path: vec![
-                Hop { fp: "GUARD1".into(), nick: "g1".into() },
-                Hop { fp: "EXIT1".into(), nick: "e1".into() },
+                Hop {
+                    fp: "GUARD1".into(),
+                    nick: "g1".into(),
+                },
+                Hop {
+                    fp: "EXIT1".into(),
+                    nick: "e1".into(),
+                },
             ],
         });
         app.apply(TorEvent::Circ {
             id: 2,
             status: "BUILT".into(),
             path: vec![
-                Hop { fp: "GUARD2".into(), nick: "g2".into() },
-                Hop { fp: "EXIT2".into(), nick: "e2".into() },
+                Hop {
+                    fp: "GUARD2".into(),
+                    nick: "g2".into(),
+                },
+                Hop {
+                    fp: "EXIT2".into(),
+                    nick: "e2".into(),
+                },
             ],
         });
-        app.apply(TorEvent::Stream { id: 7, status: "SUCCEEDED".into(), circ: 1, target: "a.com:443".into() });
+        app.apply(TorEvent::Stream {
+            id: 7,
+            status: "SUCCEEDED".into(),
+            circ: 1,
+            target: "a.com:443".into(),
+        });
         assert_eq!(app.current_exit(), Some("EXIT1"));
     }
 
@@ -283,18 +351,27 @@ mod tests {
         app.apply(TorEvent::Circ {
             id: 1,
             status: "BUILT".into(),
-            path: vec![Hop { fp: "EXIT1".into(), nick: "e1".into() }],
+            path: vec![Hop {
+                fp: "EXIT1".into(),
+                nick: "e1".into(),
+            }],
         });
         app.apply(TorEvent::Circ {
             id: 2,
             status: "BUILT".into(),
-            path: vec![Hop { fp: "EXIT2".into(), nick: "e2".into() }],
+            path: vec![Hop {
+                fp: "EXIT2".into(),
+                nick: "e2".into(),
+            }],
         });
         // EXTENDED circuits are not usable exits yet.
         app.apply(TorEvent::Circ {
             id: 3,
             status: "EXTENDED".into(),
-            path: vec![Hop { fp: "EXIT3".into(), nick: "e3".into() }],
+            path: vec![Hop {
+                fp: "EXIT3".into(),
+                nick: "e3".into(),
+            }],
         });
         assert_eq!(app.current_exit(), Some("EXIT2"));
     }
@@ -312,15 +389,31 @@ mod tests {
         app.apply(TorEvent::Circ {
             id: 1,
             status: "BUILT".into(),
-            path: vec![Hop { fp: "EXIT1".into(), nick: "e1".into() }],
+            path: vec![Hop {
+                fp: "EXIT1".into(),
+                nick: "e1".into(),
+            }],
         });
         app.apply(TorEvent::Circ {
             id: 2,
             status: "BUILT".into(),
-            path: vec![Hop { fp: "EXIT2".into(), nick: "e2".into() }],
+            path: vec![Hop {
+                fp: "EXIT2".into(),
+                nick: "e2".into(),
+            }],
         });
-        app.apply(TorEvent::Stream { id: 7, status: "SUCCEEDED".into(), circ: 1, target: "a.com:443".into() });
-        app.apply(TorEvent::Stream { id: 8, status: "NEW".into(), circ: 0, target: "b.com:443".into() });
+        app.apply(TorEvent::Stream {
+            id: 7,
+            status: "SUCCEEDED".into(),
+            circ: 1,
+            target: "a.com:443".into(),
+        });
+        app.apply(TorEvent::Stream {
+            id: 8,
+            status: "NEW".into(),
+            circ: 0,
+            target: "b.com:443".into(),
+        });
         assert_eq!(app.current_exit(), Some("EXIT1"));
     }
 
@@ -332,9 +425,17 @@ mod tests {
         app.apply(TorEvent::Circ {
             id: 2,
             status: "BUILT".into(),
-            path: vec![Hop { fp: "EXIT2".into(), nick: "e2".into() }],
+            path: vec![Hop {
+                fp: "EXIT2".into(),
+                nick: "e2".into(),
+            }],
         });
-        app.apply(TorEvent::Stream { id: 7, status: "SUCCEEDED".into(), circ: 99, target: "a.com:443".into() });
+        app.apply(TorEvent::Stream {
+            id: 7,
+            status: "SUCCEEDED".into(),
+            circ: 99,
+            target: "a.com:443".into(),
+        });
         assert_eq!(app.current_exit(), Some("EXIT2"));
     }
 
@@ -347,10 +448,25 @@ mod tests {
         app.apply(TorEvent::Circ {
             id: 5,
             status: "BUILT".into(),
-            path: vec![Hop { fp: "AAA".into(), nick: "g".into() }],
+            path: vec![Hop {
+                fp: "AAA".into(),
+                nick: "g".into(),
+            }],
         });
-        app.apply(TorEvent::Stream { id: 1, status: "SUCCEEDED".into(), circ: 5, target: "a.com:443".into() });
-        app.relays.insert("AAA".into(), Relay { nick: "g".into(), ip: "1.2.3.4".into(), country: "de".into() });
+        app.apply(TorEvent::Stream {
+            id: 1,
+            status: "SUCCEEDED".into(),
+            circ: 5,
+            target: "a.com:443".into(),
+        });
+        app.relays.insert(
+            "AAA".into(),
+            Relay {
+                nick: "g".into(),
+                ip: "1.2.3.4".into(),
+                country: "de".into(),
+            },
+        );
 
         app.on_reconnect();
 

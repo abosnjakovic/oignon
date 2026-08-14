@@ -1,4 +1,4 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::time::Duration;
 use tokio::process::{Child, Command};
 
@@ -29,15 +29,20 @@ pub fn find_running() -> Result<Option<u32>> {
 
 /// Validate and normalise a 2-letter country code.
 pub fn valid_country(s: &str) -> Option<String> {
-    (s.len() == 2 && s.chars().all(|c| c.is_ascii_alphabetic()))
-        .then(|| s.to_ascii_lowercase())
+    (s.len() == 2 && s.chars().all(|c| c.is_ascii_alphabetic())).then(|| s.to_ascii_lowercase())
 }
 
 /// Tor Expert Bundle pinned for self-install when no `tor` exists.
 pub const BUNDLE_VERSION: &str = "15.0.19";
 const BUNDLE_SHA256: &[(&str, &str)] = &[
-    ("aarch64", "c99cf6f69740a443c7fffaf598ceb0952b3914041507c8afe11bed84a3333eb1"),
-    ("x86_64", "95243f76bcf05d6179d017c3f3e4ece7b53cc58dff1ba617b03a2fe2c8298b5b"),
+    (
+        "aarch64",
+        "c99cf6f69740a443c7fffaf598ceb0952b3914041507c8afe11bed84a3333eb1",
+    ),
+    (
+        "x86_64",
+        "95243f76bcf05d6179d017c3f3e4ece7b53cc58dff1ba617b03a2fe2c8298b5b",
+    ),
 ];
 
 fn bundle_url(arch: &str) -> String {
@@ -75,7 +80,14 @@ pub async fn install_tor(home: &str) -> Result<String> {
 
     eprintln!("downloading Tor Expert Bundle {BUNDLE_VERSION} ({arch})…");
     let status = Command::new("curl")
-        .args(["-sf", "--max-time", "300", "-o", &tarball, &bundle_url(arch)])
+        .args([
+            "-sf",
+            "--max-time",
+            "300",
+            "-o",
+            &tarball,
+            &bundle_url(arch),
+        ])
         .status()
         .await
         .context("running curl")?;
@@ -84,7 +96,10 @@ pub async fn install_tor(home: &str) -> Result<String> {
     }
 
     // Refuse anything that does not match the pinned checksum.
-    let out = Command::new("shasum").args(["-a", "256", &tarball]).output().await?;
+    let out = Command::new("shasum")
+        .args(["-a", "256", &tarball])
+        .output()
+        .await?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     let got = stdout.split_whitespace().next().unwrap_or("");
     if got != sha {
@@ -112,7 +127,11 @@ pub async fn install_tor(home: &str) -> Result<String> {
             to_sign.push(path.to_string_lossy().into_owned());
         }
     }
-    let status = Command::new("codesign").args(["-s", "-", "-f"]).args(&to_sign).status().await?;
+    let status = Command::new("codesign")
+        .args(["-s", "-", "-f"])
+        .args(&to_sign)
+        .status()
+        .await?;
     if !status.success() {
         bail!("codesign failed");
     }
@@ -146,9 +165,16 @@ fn tor_config_args(home: &str) -> Vec<String> {
     let mut args = if std::path::Path::new(&torrc).exists() {
         vec!["-f".to_string(), torrc]
     } else {
-        ["--SOCKSPort", "9050", "--ControlPort", "9051", "--CookieAuthentication", "1"]
-            .map(String::from)
-            .to_vec()
+        [
+            "--SOCKSPort",
+            "9050",
+            "--ControlPort",
+            "9051",
+            "--CookieAuthentication",
+            "1",
+        ]
+        .map(String::from)
+        .to_vec()
     };
     for (flag, file) in [("--GeoIPFile", "geoip"), ("--GeoIPv6File", "geoip6")] {
         let user = format!("{home}/.config/tor/{file}");
@@ -174,7 +200,10 @@ impl Daemon {
             Daemon::Spawned(mut child) => {
                 let Some(pid) = child.id() else { return Ok(()) };
                 let _ = sigterm(pid).await;
-                if tokio::time::timeout(Duration::from_secs(5), child.wait()).await.is_err() {
+                if tokio::time::timeout(Duration::from_secs(5), child.wait())
+                    .await
+                    .is_err()
+                {
                     child.kill().await.context("SIGKILL after timeout")?;
                 }
                 Ok(())
@@ -202,7 +231,11 @@ impl Daemon {
 }
 
 async fn sigterm(pid: u32) -> Result<()> {
-    let status = Command::new("kill").arg(pid.to_string()).status().await.context("running kill")?;
+    let status = Command::new("kill")
+        .arg(pid.to_string())
+        .status()
+        .await
+        .context("running kill")?;
     if !status.success() {
         bail!("kill {pid} failed");
     }
@@ -288,7 +321,14 @@ mod tests {
         let args = tor_config_args(&home);
         assert_eq!(
             args,
-            ["--SOCKSPort", "9050", "--ControlPort", "9051", "--CookieAuthentication", "1"]
+            [
+                "--SOCKSPort",
+                "9050",
+                "--ControlPort",
+                "9051",
+                "--CookieAuthentication",
+                "1"
+            ]
         );
     }
 
@@ -304,7 +344,9 @@ mod tests {
     fn bundle_url_embeds_arch_and_version() {
         assert_eq!(
             bundle_url("aarch64"),
-            format!("https://dist.torproject.org/torbrowser/{BUNDLE_VERSION}/tor-expert-bundle-macos-aarch64-{BUNDLE_VERSION}.tar.gz")
+            format!(
+                "https://dist.torproject.org/torbrowser/{BUNDLE_VERSION}/tor-expert-bundle-macos-aarch64-{BUNDLE_VERSION}.tar.gz"
+            )
         );
     }
 
@@ -317,7 +359,10 @@ mod tests {
         std::fs::write(&user, "").unwrap();
         std::fs::write(format!("{home}/.local/share/rustor/data/geoip"), "").unwrap();
         let args = tor_config_args(&home);
-        assert!(args.windows(2).any(|w| w == ["--GeoIPFile".to_string(), user.clone()]));
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--GeoIPFile".to_string(), user.clone()])
+        );
     }
 
     /// Bundle data is the fallback when the user has no geoip files.
@@ -328,7 +373,10 @@ mod tests {
         std::fs::create_dir_all(format!("{home}/.local/share/rustor/data")).unwrap();
         std::fs::write(&bundled, "").unwrap();
         let args = tor_config_args(&home);
-        assert!(args.windows(2).any(|w| w == ["--GeoIPFile".to_string(), bundled.clone()]));
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--GeoIPFile".to_string(), bundled.clone()])
+        );
     }
 
     #[test]
@@ -337,8 +385,14 @@ mod tests {
         let geoip = format!("{home}/.config/tor/geoip");
         std::fs::write(&geoip, "").unwrap();
         let args = tor_config_args(&home);
-        assert!(args.windows(2).any(|w| w == ["--GeoIPFile".to_string(), geoip.clone()]));
-        assert!(!args.contains(&"--GeoIPv6File".to_string()), "geoip6 absent, flag must be too");
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--GeoIPFile".to_string(), geoip.clone()])
+        );
+        assert!(
+            !args.contains(&"--GeoIPv6File".to_string()),
+            "geoip6 absent, flag must be too"
+        );
     }
 
     #[test]
@@ -353,7 +407,10 @@ mod tests {
     /// that IP would falsely imply traffic is torified.
     #[test]
     fn check_ip_rejects_non_tor_responses() {
-        assert_eq!(parse_check_ip(r#"{"IsTor":false,"IP":"203.0.113.9"}"#), None);
+        assert_eq!(
+            parse_check_ip(r#"{"IsTor":false,"IP":"203.0.113.9"}"#),
+            None
+        );
     }
 
     #[test]

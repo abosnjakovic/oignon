@@ -1,10 +1,10 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::tcp::OwnedWriteHalf;
 use tokio::net::TcpStream;
+use tokio::net::tcp::OwnedWriteHalf;
 use tokio::sync::mpsc;
 
 /// A complete control-protocol reply. `code` 650 means an asynchronous event.
@@ -70,7 +70,10 @@ impl Framer {
             }
             ' ' => {
                 self.lines.push(rest.to_string());
-                Some(Reply { code, lines: std::mem::take(&mut self.lines) })
+                Some(Reply {
+                    code,
+                    lines: std::mem::take(&mut self.lines),
+                })
             }
             _ => None,
         }
@@ -123,9 +126,21 @@ pub struct Hop {
 /// The asynchronous events rustor subscribes to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TorEvent {
-    Bw { read: u64, written: u64 },
-    Circ { id: u32, status: String, path: Vec<Hop> },
-    Stream { id: u32, status: String, circ: u32, target: String },
+    Bw {
+        read: u64,
+        written: u64,
+    },
+    Circ {
+        id: u32,
+        status: String,
+        path: Vec<Hop>,
+    },
+    Stream {
+        id: u32,
+        status: String,
+        circ: u32,
+        target: String,
+    },
 }
 
 /// Parse the payload of a `650` line (the code and separator already stripped).
@@ -176,7 +191,10 @@ fn parse_path(tok: &str) -> Vec<Hop> {
         .filter_map(|entry| {
             let entry = entry.strip_prefix('$')?;
             let (fp, nick) = entry.split_once(['~', '=']).unwrap_or((entry, ""));
-            Some(Hop { fp: fp.to_string(), nick: nick.to_string() })
+            Some(Hop {
+                fp: fp.to_string(),
+                nick: nick.to_string(),
+            })
         })
         .collect()
 }
@@ -205,7 +223,11 @@ pub async fn connect(addr: &str) -> Result<(Control, mpsc::Receiver<TorEvent>)> 
     let (event_tx, events) = mpsc::channel(1024);
     let reader = tokio::spawn(reader_task(read, reply_tx, event_tx));
 
-    let mut control = Control { write, replies, dead: false };
+    let mut control = Control {
+        write,
+        replies,
+        dead: false,
+    };
 
     // The reader task owns the read half. If the handshake fails we must abort
     // it, or a retrying caller leaks a task and a socket per attempt.
@@ -244,7 +266,11 @@ impl Control {
         if self.dead {
             bail!("control connection closed");
         }
-        if let Err(error) = self.write.write_all(format!("{command}\r\n").as_bytes()).await {
+        if let Err(error) = self
+            .write
+            .write_all(format!("{command}\r\n").as_bytes())
+            .await
+        {
             self.dead = true;
             return Err(error).context("control connection closed");
         }
@@ -290,7 +316,12 @@ impl Control {
             .cmd(&format!("GETINFO ip-to-country/{ip}"))
             .await
             .ok()
-            .and_then(|r| r.lines.first().and_then(|l| l.split_once('=')).map(|(_, v)| v.to_string()))
+            .and_then(|r| {
+                r.lines
+                    .first()
+                    .and_then(|l| l.split_once('='))
+                    .map(|(_, v)| v.to_string())
+            })
             .unwrap_or_else(|| "??".to_string());
 
         Ok(Relay { nick, ip, country })
@@ -314,9 +345,13 @@ async fn reader_task(
     let mut lines = BufReader::new(read).lines();
     let mut framer = Framer::default();
     while let Ok(Some(line)) = lines.next_line().await {
-        let Some(reply) = framer.push(&line) else { continue };
+        let Some(reply) = framer.push(&line) else {
+            continue;
+        };
         if reply.is_event() {
-            let Some(event) = reply.lines.first().and_then(|l| parse_event(l)) else { continue };
+            let Some(event) = reply.lines.first().and_then(|l| parse_event(l)) else {
+                continue;
+            };
             if event_tx.send(event).await.is_err() {
                 break;
             }
@@ -350,9 +385,17 @@ mod tests {
         // Held open deliberately: dropping it would close the channel and test
         // the `Ok(None)` branch instead of the timeout.
         let (_reply_tx, replies) = mpsc::channel(16);
-        let mut control = Control { write, replies, dead: false };
+        let mut control = Control {
+            write,
+            replies,
+            dead: false,
+        };
 
-        let error = control.cmd("GETINFO version").await.unwrap_err().to_string();
+        let error = control
+            .cmd("GETINFO version")
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("timed out"), "got: {error}");
         assert!(
             error.contains("control connection closed"),
@@ -361,8 +404,15 @@ mod tests {
 
         // Poisoned: the second command must be refused up front, not sent and
         // timed out again. Absence of "timed out" is what proves `dead` is set.
-        let error = control.cmd("GETINFO version").await.unwrap_err().to_string();
-        assert_eq!(error, "control connection closed", "poisoning must short-circuit");
+        let error = control
+            .cmd("GETINFO version")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            error, "control connection closed",
+            "poisoning must short-circuit"
+        );
     }
 
     #[test]
@@ -370,7 +420,10 @@ mod tests {
         let mut f = Framer::default();
         assert_eq!(
             f.push("250 OK"),
-            Some(Reply { code: 250, lines: vec!["OK".into()] })
+            Some(Reply {
+                code: 250,
+                lines: vec!["OK".into()]
+            })
         );
     }
 
@@ -380,7 +433,10 @@ mod tests {
         assert_eq!(f.push("250-version=0.4.9.11"), None);
         assert_eq!(
             f.push("250 OK"),
-            Some(Reply { code: 250, lines: vec!["version=0.4.9.11".into(), "OK".into()] })
+            Some(Reply {
+                code: 250,
+                lines: vec!["version=0.4.9.11".into(), "OK".into()]
+            })
         );
     }
 
@@ -388,7 +444,10 @@ mod tests {
     fn multiline_block_unstuffs_dots_and_ends_on_lone_dot() {
         let mut f = Framer::default();
         assert_eq!(f.push("250+ns/id/AAA="), None);
-        assert_eq!(f.push("r guard AAA BBB 2026-07-10 00:00:00 1.2.3.4 9001 0"), None);
+        assert_eq!(
+            f.push("r guard AAA BBB 2026-07-10 00:00:00 1.2.3.4 9001 0"),
+            None
+        );
         assert_eq!(f.push("..leading dot was stuffed"), None);
         assert_eq!(f.push("."), None);
         let reply = f.push("250 OK").expect("reply completes");
@@ -401,7 +460,9 @@ mod tests {
     #[test]
     fn event_before_reply_frames_separately() {
         let mut f = Framer::default();
-        let ev = f.push("650 BW 1024 2048").expect("event completes immediately");
+        let ev = f
+            .push("650 BW 1024 2048")
+            .expect("event completes immediately");
         assert!(ev.is_event());
         let reply = f.push("250 OK").expect("reply is unaffected by the event");
         assert_eq!(reply.code, 250);
@@ -427,7 +488,8 @@ mod tests {
     fn cookie_path_is_extracted_from_auth_line() {
         let lines = vec![
             "PROTOCOLINFO 1".to_string(),
-            r#"AUTH METHODS=COOKIE,SAFECOOKIE COOKIEFILE="/Users/adam/.tor/control_auth_cookie""#.to_string(),
+            r#"AUTH METHODS=COOKIE,SAFECOOKIE COOKIEFILE="/Users/adam/.tor/control_auth_cookie""#
+                .to_string(),
             "VERSION Tor=\"0.4.9.11\"".to_string(),
             "OK".to_string(),
         ];
@@ -440,7 +502,8 @@ mod tests {
     #[test]
     fn cookie_path_handles_spaces_and_escapes() {
         let lines = vec![
-            r#"AUTH METHODS=COOKIE COOKIEFILE="/Users/adam/Application Support/tor/a\"b""#.to_string(),
+            r#"AUTH METHODS=COOKIE COOKIEFILE="/Users/adam/Application Support/tor/a\"b""#
+                .to_string(),
         ];
         assert_eq!(
             parse_cookie_file(&lines),
@@ -478,7 +541,10 @@ mod tests {
     fn parses_bw_event() {
         assert_eq!(
             parse_event("BW 1024 2048"),
-            Some(TorEvent::Bw { read: 1024, written: 2048 })
+            Some(TorEvent::Bw {
+                read: 1024,
+                written: 2048
+            })
         );
     }
 
@@ -491,9 +557,18 @@ mod tests {
                 id: 5,
                 status: "BUILT".into(),
                 path: vec![
-                    Hop { fp: "AAA".into(), nick: "guard".into() },
-                    Hop { fp: "BBB".into(), nick: "mid".into() },
-                    Hop { fp: "CCC".into(), nick: "exit".into() },
+                    Hop {
+                        fp: "AAA".into(),
+                        nick: "guard".into()
+                    },
+                    Hop {
+                        fp: "BBB".into(),
+                        nick: "mid".into()
+                    },
+                    Hop {
+                        fp: "CCC".into(),
+                        nick: "exit".into()
+                    },
                 ],
             }
         );
@@ -511,8 +586,14 @@ mod tests {
                 id: 5,
                 status: "BUILT".into(),
                 path: vec![
-                    Hop { fp: "AAA".into(), nick: String::new() },
-                    Hop { fp: "BBB".into(), nick: "mid".into() },
+                    Hop {
+                        fp: "AAA".into(),
+                        nick: String::new()
+                    },
+                    Hop {
+                        fp: "BBB".into(),
+                        nick: "mid".into()
+                    },
                 ],
             }
         );
@@ -522,7 +603,11 @@ mod tests {
     fn parses_circ_event_without_path() {
         assert_eq!(
             parse_event("CIRC 7 LAUNCHED PURPOSE=GENERAL"),
-            Some(TorEvent::Circ { id: 7, status: "LAUNCHED".into(), path: vec![] })
+            Some(TorEvent::Circ {
+                id: 7,
+                status: "LAUNCHED".into(),
+                path: vec![]
+            })
         );
     }
 
