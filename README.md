@@ -5,21 +5,22 @@ adopts one that is, shows live bandwidth, circuits and streams, changes exit
 country without restarting, verifies the real exit IP through Tor itself —
 and stops Tor (and the Wi-Fi proxy) when you quit.
 
-The `tor-on`/`tor-off` shell functions are no longer needed; rustor replaces
-them.
 
 ![live dashboard: bandwidth, circuits, streams, verified exit IP](docs/vhs/dashboard.gif)
 
 ## Requirements
 
-`~/.config/tor/torrc` must expose the control port:
+Just `tor` on PATH. No torrc needed — without one, rustor starts Tor with
+sane defaults:
 
     SOCKSPort 9050
     ControlPort 9051
     CookieAuthentication 1
 
-For relay countries you also want Tor's GeoIP databases — some packagings
-ship them, Nix's does not. Setup details: [docs/configuration.md](docs/configuration.md).
+If `~/.config/tor/torrc` exists it is used instead; it must expose the same
+control port. For relay countries you also want Tor's GeoIP databases — some
+packagings ship them, Nix's does not. Setup details:
+[docs/configuration.md](docs/configuration.md).
 
 ## Run
 

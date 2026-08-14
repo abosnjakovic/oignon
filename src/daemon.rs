@@ -37,28 +37,40 @@ pub fn valid_country(s: &str) -> Option<String> {
 /// must take Tor down. `kill_on_drop` is the panic backstop.
 pub fn start(country: Option<&str>) -> Result<Daemon> {
     let home = std::env::var("HOME").context("HOME not set")?;
-    let torrc = format!("{home}/.config/tor/torrc");
-    if !std::path::Path::new(&torrc).exists() {
-        bail!("no torrc at {torrc}");
-    }
     let mut cmd = Command::new("tor");
-    cmd.args(["-f", &torrc])
+    cmd.args(tor_config_args(&home))
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
-    // Nix's tor ships no GeoIP data; without it `ip-to-country` answers 551
-    // and every relay shows [??]. Pass the databases if the user has them.
-    for (flag, file) in [("--GeoIPFile", "geoip"), ("--GeoIPv6File", "geoip6")] {
-        let path = format!("{home}/.config/tor/{file}");
-        if std::path::Path::new(&path).exists() {
-            cmd.args([flag, &path]);
-        }
-    }
     if let Some(cc) = country {
         cmd.args(["--ExitNodes", &format!("{{{cc}}}")]);
     }
     let child = cmd.spawn().context("spawning tor (is it installed?)")?;
     Ok(Daemon::Spawned(child))
+}
+
+/// Use the user's torrc when present; otherwise run on Tor's defaults plus
+/// the ports rustor needs — no config file is required. Cookie auth stays on
+/// either way, and the GeoIP databases are passed if the user has them
+/// (Nix's tor ships none; without them `ip-to-country` answers 551 and every
+/// relay shows [??]).
+fn tor_config_args(home: &str) -> Vec<String> {
+    let torrc = format!("{home}/.config/tor/torrc");
+    let mut args = if std::path::Path::new(&torrc).exists() {
+        vec!["-f".to_string(), torrc]
+    } else {
+        ["--SOCKSPort", "9050", "--ControlPort", "9051", "--CookieAuthentication", "1"]
+            .map(String::from)
+            .to_vec()
+    };
+    for (flag, file) in [("--GeoIPFile", "geoip"), ("--GeoIPv6File", "geoip6")] {
+        let path = format!("{home}/.config/tor/{file}");
+        if std::path::Path::new(&path).exists() {
+            args.push(flag.to_string());
+            args.push(path);
+        }
+    }
+    args
 }
 
 impl Daemon {
@@ -167,6 +179,42 @@ mod tests {
         assert_eq!(valid_country("deu"), None);
         assert_eq!(valid_country("d1"), None);
         assert_eq!(valid_country(""), None);
+    }
+
+    fn scratch_home(name: &str) -> String {
+        let dir = std::env::temp_dir().join(format!("rustor-test-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".config/tor")).unwrap();
+        dir.to_str().unwrap().to_string()
+    }
+
+    /// No torrc → Tor's defaults plus the ports rustor needs. rustor must
+    /// not require a config file to exist.
+    #[test]
+    fn missing_torrc_falls_back_to_default_flags() {
+        let home = scratch_home("no-torrc");
+        let args = tor_config_args(&home);
+        assert_eq!(
+            args,
+            ["--SOCKSPort", "9050", "--ControlPort", "9051", "--CookieAuthentication", "1"]
+        );
+    }
+
+    #[test]
+    fn existing_torrc_is_used_verbatim() {
+        let home = scratch_home("with-torrc");
+        let torrc = format!("{home}/.config/tor/torrc");
+        std::fs::write(&torrc, "ControlPort 9051\n").unwrap();
+        assert_eq!(tor_config_args(&home), ["-f", &torrc]);
+    }
+
+    #[test]
+    fn geoip_files_are_passed_when_present() {
+        let home = scratch_home("geoip");
+        let geoip = format!("{home}/.config/tor/geoip");
+        std::fs::write(&geoip, "").unwrap();
+        let args = tor_config_args(&home);
+        assert!(args.windows(2).any(|w| w == ["--GeoIPFile".to_string(), geoip.clone()]));
+        assert!(!args.contains(&"--GeoIPv6File".to_string()), "geoip6 absent, flag must be too");
     }
 
     #[test]

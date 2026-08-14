@@ -7,8 +7,10 @@ stopping, proxy management, and exit-IP verification all live in the TUI.
 
 At launch:
 
-- **Tor not running** → rustor spawns `tor -f ~/.config/tor/torrc` as a
-  *child process* — never `--runasdaemon`, so quitting rustor takes Tor down.
+- **Tor not running** → rustor spawns `tor` as a *child process*, using
+  `~/.config/tor/torrc` when it exists and sane default flags otherwise (see
+  [configuration.md](configuration.md)) — never `--runasdaemon`, so quitting
+  rustor takes Tor down.
   `kill_on_drop` backstops a rustor panic: no orphaned Tor, ever.
 - **Tor already running** → rustor adopts it by pid and owns it the same way.
   Quit kills it too. No stray daemons.

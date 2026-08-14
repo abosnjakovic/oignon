@@ -2,7 +2,15 @@
 
 ## torrc
 
-rustor expects `~/.config/tor/torrc` to exist and expose the control port:
+No torrc is required. When `~/.config/tor/torrc` does not exist, rustor
+starts Tor on its built-in defaults plus:
+
+```
+--SOCKSPort 9050 --ControlPort 9051 --CookieAuthentication 1
+```
+
+When the file exists it is used verbatim (`tor -f`), and it must expose the
+same control port:
 
 ```
 SOCKSPort 9050
