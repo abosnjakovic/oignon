@@ -59,14 +59,19 @@ jobs:
           after=$(grep '^version = ' Cargo.toml | head -1 | cut -d'"' -f2)
 
           if [ "$before" = "$after" ]; then
-            echo "No release-worthy commits since v${before}. Nothing to do." >&2
-            echo "released=false" >> "$GITHUB_OUTPUT"
-            exit 0
+            if git rev-parse "v${before}" >/dev/null 2>&1; then
+              echo "No release-worthy commits since v${before}. Nothing to do." >&2
+              echo "released=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            # First release: the version predates any tag, so release-plz has
+            # nothing to bump. Release the current version as-is.
+            echo "No tag v${before} yet — releasing ${before} as the first release."
           fi
 
           tag="v${after}"
           git add -A
-          git commit -m "chore: release ${tag}"
+          git commit -m "chore: release ${tag}" || echo "nothing to commit"
           git tag "$tag"
 
           # Push commit then tag. Same workflow run continues, so the
