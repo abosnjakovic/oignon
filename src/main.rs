@@ -168,6 +168,11 @@ async fn run(
                                     spawn_verify(&mut app, &verify_tx);
                                     conn = Conn::Up(control);
                                     events = new_events;
+                                    // Seeded circuits arrive with no CIRC event to
+                                    // trigger lookups — resolve their relays now.
+                                    if let Err(message) = fill_relay_cache(&mut app, &mut conn).await {
+                                        app.status = Some(message);
+                                    }
                                 }
                                 Err(error) => {
                                     app.status = Some(format!("reconnect failed: {error}"));
