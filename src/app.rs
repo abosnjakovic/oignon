@@ -50,6 +50,10 @@ pub struct App {
     pub picker: Picker,
     pub quit: bool,
     pub show_help: bool,
+    /// Exit IP confirmed via check.torproject.org, through Tor itself.
+    pub external_ip: Option<String>,
+    /// A verify fetch is in flight.
+    pub verifying: bool,
 }
 
 impl App {

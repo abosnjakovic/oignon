@@ -51,7 +51,7 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
     let want = app.exit_country.as_deref().unwrap_or("any");
     let strict = if app.strict { " strict" } else { "" };
 
-    let line = Line::from(vec![
+    let mut spans = vec![
         Span::styled(tor_text, tor_style),
         Span::raw("  │  "),
         Span::styled(proxy, if app.proxy_on { Style::default().fg(Color::Green) } else { Style::default().fg(Color::DarkGray) }),
@@ -60,7 +60,15 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
         Span::raw("  want: "),
         Span::styled(want.to_string(), Style::default().add_modifier(Modifier::BOLD)),
         Span::styled(strict, Style::default().fg(Color::Yellow)),
-    ]);
+    ];
+    if app.verifying {
+        spans.push(Span::raw("  ip: "));
+        spans.push(Span::styled("verifying…", Style::default().fg(Color::DarkGray)));
+    } else if let Some(ip) = &app.external_ip {
+        spans.push(Span::raw("  ip: "));
+        spans.push(Span::styled(ip.clone(), Style::default().fg(Color::Green)));
+    }
+    let line = Line::from(spans);
     frame.render_widget(
         Paragraph::new(line).block(Block::default().borders(Borders::ALL).title(" rustor ")),
         area,
@@ -144,7 +152,7 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
     let text = match &app.status {
         Some(message) => Span::styled(message.clone(), Style::default().fg(Color::Yellow)),
         None => Span::styled(
-            "q quit  e exit country  n new circuit  p toggle proxy  s strict  ? help",
+            "q quit  e exit country  n new circuit  p toggle proxy  s strict  t tor  ? help",
             Style::default().fg(Color::DarkGray),
         ),
     };
@@ -191,6 +199,7 @@ const HELP: &[(&str, &str)] = &[
     ("n", "new circuit (SIGNAL NEWNYM)"),
     ("p", "toggle the Wi-Fi SOCKS proxy"),
     ("s", "toggle StrictNodes"),
+    ("t", "start / stop Tor"),
     ("?", "this help"),
 ];
 
