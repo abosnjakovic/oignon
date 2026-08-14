@@ -8,6 +8,8 @@ and stops Tor (and the Wi-Fi proxy) when you quit.
 The `tor-on`/`tor-off` shell functions are no longer needed; rustor replaces
 them.
 
+![live dashboard: bandwidth, circuits, streams, verified exit IP](docs/vhs/dashboard.gif)
+
 ## Requirements
 
 `~/.config/tor/torrc` must expose the control port:
@@ -43,6 +45,10 @@ already running at launch is adopted and owned — quit stops it too.
 
 In the country picker: type to filter, Up/Down to move, Enter to apply, Esc to
 cancel.
+
+![choosing a German exit, then re-verifying the IP](docs/vhs/picker.gif)
+
+![the ? help overlay](docs/vhs/help.gif)
 
 ## Notes
 
