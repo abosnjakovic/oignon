@@ -223,14 +223,18 @@ jobs:
       - name: Calculate SHA256 hashes
         id: sha256
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           VERSION: ${{ needs.bump-and-tag.outputs.version }}
           TAG: ${{ needs.bump-and-tag.outputs.tag }}
         run: |
-          aarch64_url="https://github.com/$REPO/releases/download/$TAG/oignon-$VERSION-aarch64-apple-darwin.tar.gz"
-          aarch64_sha256=$(curl -sL "$aarch64_url" | sha256sum | cut -d' ' -f1)
-          x86_url="https://github.com/$REPO/releases/download/$TAG/oignon-$VERSION-x86_64-apple-darwin.tar.gz"
-          x86_sha256=$(curl -sL "$x86_url" | sha256sum | cut -d' ' -f1)
+          # Download via the API, not the CDN: a just-uploaded asset is
+          # visible immediately, and a missing one fails the job instead of
+          # silently hashing an error body ("Not Found" hashed to 0019dfc4…
+          # in v0.1.1's formula).
+          gh release download "$TAG" --repo "$REPO" -p '*.tar.gz' -D assets
+          aarch64_sha256=$(sha256sum "assets/oignon-$VERSION-aarch64-apple-darwin.tar.gz" | cut -d' ' -f1)
+          x86_sha256=$(sha256sum "assets/oignon-$VERSION-x86_64-apple-darwin.tar.gz" | cut -d' ' -f1)
           {
             echo "aarch64_sha256=$aarch64_sha256"
             echo "x86_sha256=$x86_sha256"
