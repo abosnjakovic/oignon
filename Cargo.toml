@@ -1,6 +1,6 @@
 [package]
 name = "oignon"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Use Tor like a VPN with a country of your choice as the exit — a terminal UI for macOS"
 license = "MIT"
