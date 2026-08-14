@@ -1,6 +1,6 @@
 # Architecture
 
-Tor is the source of truth. rustor caches only what is expensive to re-fetch
+Tor is the source of truth. oignon caches only what is expensive to re-fetch
 (relay geo data) and derives everything else from Tor's live event stream.
 
 ```
@@ -44,7 +44,7 @@ request/reply traffic — which is exactly what `select!` is for.
 
 There is no control-protocol crate dependency. `torut` is effectively
 unmaintained, and the protocol is a line-based ASCII format that costs roughly
-150 lines to parse. It is also the one place bugs genuinely live, so rustor
+150 lines to parse. It is also the one place bugs genuinely live, so oignon
 owns and tests it rather than vendoring an abandoned dependency.
 
 ## State model

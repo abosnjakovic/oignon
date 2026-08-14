@@ -45,10 +45,14 @@ impl Conn {
 #[tokio::main]
 async fn main() -> Result<()> {
     let country = match std::env::args().nth(1) {
+        Some(arg) if arg == "--version" || arg == "-V" => {
+            println!("oignon {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
         Some(arg) => match daemon::valid_country(&arg) {
             Some(cc) => Some(cc),
             None => {
-                eprintln!("usage: rustor [country-code]   (2 letters, e.g. `rustor de`)");
+                eprintln!("usage: oignon [country-code]   (2 letters, e.g. `oignon de`)");
                 std::process::exit(2);
             }
         },
@@ -71,7 +75,7 @@ async fn main() -> Result<()> {
         Ok(None) => {
             if tor_bin.is_none() {
                 eprint!(
-                    "tor not found. Download Tor Expert Bundle {} (~18 MB) from dist.torproject.org\n  into ~/.local/share/rustor? [y/N] ",
+                    "tor not found. Download Tor Expert Bundle {} (~18 MB) from dist.torproject.org\n  into ~/.local/share/oignon? [y/N] ",
                     daemon::BUNDLE_VERSION
                 );
                 let mut line = String::new();
@@ -382,7 +386,7 @@ async fn handle_key(
             None => match tor_bin {
                 // Download prompts live pre-TUI only; a missing binary here
                 // means the user removed it since startup.
-                None => app.status = Some("no tor binary — restart rustor to download it".into()),
+                None => app.status = Some("no tor binary — restart oignon to download it".into()),
                 Some(bin) => match daemon::start(bin, country.as_deref()) {
                     Ok(d) => {
                         *daemon = Some(d);

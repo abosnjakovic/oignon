@@ -100,7 +100,7 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
     }
     let line = Line::from(spans);
     frame.render_widget(
-        Paragraph::new(line).block(Block::default().borders(Borders::ALL).title(" rustor ")),
+        Paragraph::new(line).block(Block::default().borders(Borders::ALL).title(" oignon ")),
         area,
     );
 }

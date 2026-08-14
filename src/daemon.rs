@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail};
 use std::time::Duration;
 use tokio::process::{Child, Command};
 
-/// A Tor process rustor owns. Spawned children are reaped on stop;
+/// A Tor process oignon owns. Spawned children are reaped on stop;
 /// adopted daemons are managed by pid alone.
 pub enum Daemon {
     Spawned(Child),
@@ -60,7 +60,7 @@ pub fn find_tor(home: &str) -> Option<String> {
     if on_path {
         return Some("tor".to_string());
     }
-    let bundled = format!("{home}/.local/share/rustor/tor/tor");
+    let bundled = format!("{home}/.local/share/oignon/tor/tor");
     std::path::Path::new(&bundled).exists().then_some(bundled)
 }
 
@@ -74,8 +74,8 @@ pub async fn install_tor(home: &str) -> Result<String> {
         .map(|(_, s)| *s)
         .with_context(|| format!("no pinned bundle for architecture {arch}"))?;
 
-    let dest = format!("{home}/.local/share/rustor");
-    std::fs::create_dir_all(&dest).context("creating ~/.local/share/rustor")?;
+    let dest = format!("{home}/.local/share/oignon");
+    std::fs::create_dir_all(&dest).context("creating ~/.local/share/oignon")?;
     let tarball = format!("{dest}/tor-expert-bundle.tar.gz");
 
     eprintln!("downloading Tor Expert Bundle {BUNDLE_VERSION} ({arch})…");
@@ -139,7 +139,7 @@ pub async fn install_tor(home: &str) -> Result<String> {
     Ok(tor_bin)
 }
 
-/// Spawn Tor as a child process — never `--runasdaemon`, quitting rustor
+/// Spawn Tor as a child process — never `--runasdaemon`, quitting oignon
 /// must take Tor down. `kill_on_drop` is the panic backstop.
 pub fn start(tor_bin: &str, country: Option<&str>) -> Result<Daemon> {
     let home = std::env::var("HOME").context("HOME not set")?;
@@ -156,7 +156,7 @@ pub fn start(tor_bin: &str, country: Option<&str>) -> Result<Daemon> {
 }
 
 /// Use the user's torrc when present; otherwise run on Tor's defaults plus
-/// the ports rustor needs — no config file is required. Cookie auth stays on
+/// the ports oignon needs — no config file is required. Cookie auth stays on
 /// either way, and the GeoIP databases are passed if the user has them
 /// (Nix's tor ships none; without them `ip-to-country` answers 551 and every
 /// relay shows [??]).
@@ -178,7 +178,7 @@ fn tor_config_args(home: &str) -> Vec<String> {
     };
     for (flag, file) in [("--GeoIPFile", "geoip"), ("--GeoIPv6File", "geoip6")] {
         let user = format!("{home}/.config/tor/{file}");
-        let bundled = format!("{home}/.local/share/rustor/data/{file}");
+        let bundled = format!("{home}/.local/share/oignon/data/{file}");
         let path = if std::path::Path::new(&user).exists() {
             user
         } else if std::path::Path::new(&bundled).exists() {
@@ -308,12 +308,12 @@ mod tests {
     }
 
     fn scratch_home(name: &str) -> String {
-        let dir = std::env::temp_dir().join(format!("rustor-test-{}-{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("oignon-test-{}-{name}", std::process::id()));
         std::fs::create_dir_all(dir.join(".config/tor")).unwrap();
         dir.to_str().unwrap().to_string()
     }
 
-    /// No torrc → Tor's defaults plus the ports rustor needs. rustor must
+    /// No torrc → Tor's defaults plus the ports oignon needs. oignon must
     /// not require a config file to exist.
     #[test]
     fn missing_torrc_falls_back_to_default_flags() {
@@ -355,9 +355,9 @@ mod tests {
     fn user_geoip_wins_over_bundled() {
         let home = scratch_home("geoip-precedence");
         let user = format!("{home}/.config/tor/geoip");
-        std::fs::create_dir_all(format!("{home}/.local/share/rustor/data")).unwrap();
+        std::fs::create_dir_all(format!("{home}/.local/share/oignon/data")).unwrap();
         std::fs::write(&user, "").unwrap();
-        std::fs::write(format!("{home}/.local/share/rustor/data/geoip"), "").unwrap();
+        std::fs::write(format!("{home}/.local/share/oignon/data/geoip"), "").unwrap();
         let args = tor_config_args(&home);
         assert!(
             args.windows(2)
@@ -369,8 +369,8 @@ mod tests {
     #[test]
     fn bundled_geoip_used_when_user_has_none() {
         let home = scratch_home("geoip-bundled");
-        let bundled = format!("{home}/.local/share/rustor/data/geoip");
-        std::fs::create_dir_all(format!("{home}/.local/share/rustor/data")).unwrap();
+        let bundled = format!("{home}/.local/share/oignon/data/geoip");
+        std::fs::create_dir_all(format!("{home}/.local/share/oignon/data")).unwrap();
         std::fs::write(&bundled, "").unwrap();
         let args = tor_config_args(&home);
         assert!(

@@ -786,6 +786,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "oignon"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "crossterm",
+ "futures",
+ "hex",
+ "ratatui",
+ "tokio",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1163,18 +1175,6 @@ dependencies = [
  "libc",
  "linux-raw-sys",
  "windows-sys",
-]
-
-[[package]]
-name = "rustor"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "crossterm",
- "futures",
- "hex",
- "ratatui",
- "tokio",
 ]
 
 [[package]]

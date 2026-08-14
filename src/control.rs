@@ -123,7 +123,7 @@ pub struct Hop {
     pub nick: String,
 }
 
-/// The asynchronous events rustor subscribes to.
+/// The asynchronous events oignon subscribes to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TorEvent {
     Bw {

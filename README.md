@@ -1,11 +1,11 @@
-# rustor
+# oignon
 
 Use Tor like a VPN with a country of your choice as the exit — from a
 terminal, on macOS.
 
 Strictly, Tor is not a VPN: your traffic hops through three onion relays run
 by strangers instead of one tunnel run by a company you pay. Slower, but no
-single operator sees both you and your destination. rustor makes that feel
+single operator sees both you and your destination. oignon makes that feel
 like a VPN anyway: one command routes your Wi-Fi through Tor, `e` picks the
 exit country live, and the header shows your verified exit IP. Quitting
 cleans up — Tor stopped, proxy off.
@@ -15,11 +15,11 @@ cleans up — Tor stopped, proxy off.
 
 ## Requirements
 
-None. No `tor` on PATH? rustor offers to download the official
+None. No `tor` on PATH? oignon offers to download the official
 [Tor Expert Bundle](https://www.torproject.org/download/tor/) (pinned
-version, checksum-verified) into `~/.local/share/rustor/` — the bundle also
+version, checksum-verified) into `~/.local/share/oignon/` — the bundle also
 ships the GeoIP data, so relay countries just work. No torrc needed either —
-without one, rustor starts Tor with sane defaults:
+without one, oignon starts Tor with sane defaults:
 
     SOCKSPort 9050
     ControlPort 9051
@@ -30,12 +30,23 @@ control port. For relay countries you also want Tor's GeoIP databases — some
 packagings ship them, Nix's does not. Setup details:
 [docs/configuration.md](docs/configuration.md).
 
+## Install
+
+    brew tap abosnjakovic/oignon https://github.com/abosnjakovic/oignon
+    brew install oignon
+
+or
+
+    cargo install oignon
+
 ## Run
 
-    cargo run           # starts Tor if needed, adopts it if running
-    cargo run de        # same, requesting exits in Germany
+    oignon              # starts Tor if needed, adopts it if running
+    oignon de           # same, requesting exits in Germany
 
-Quitting rustor stops Tor and disables the Wi-Fi SOCKS proxy. A Tor found
+(or `cargo run` / `cargo run de` from a checkout)
+
+Quitting oignon stops Tor and disables the Wi-Fi SOCKS proxy. A Tor found
 already running at launch is adopted and owned — quit stops it too.
 
 ## Keys

@@ -6,7 +6,7 @@ Set Height 720
 Set Padding 10
 
 Hide
-Type "./target/debug/rustor"
+Type "./target/debug/oignon"
 Show
 Enter
 Sleep 6s

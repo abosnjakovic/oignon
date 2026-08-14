@@ -1,7 +1,15 @@
 [package]
-name = "rustor"
+name = "oignon"
 version = "0.1.0"
 edition = "2024"
+description = "Use Tor like a VPN with a country of your choice as the exit — a terminal UI for macOS"
+license = "MIT"
+authors = ["abosnjakovic"]
+repository = "https://github.com/abosnjakovic/oignon"
+homepage = "https://github.com/abosnjakovic/oignon"
+readme = "README.md"
+keywords = ["tor", "vpn", "privacy", "tui", "macos"]
+categories = ["command-line-utilities", "network-programming"]
 
 [dependencies]
 anyhow = "1"

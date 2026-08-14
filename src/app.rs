@@ -417,7 +417,7 @@ mod tests {
         assert_eq!(app.current_exit(), Some("EXIT1"));
     }
 
-    /// A stream can reference a circuit rustor never saw (raced a CLOSED).
+    /// A stream can reference a circuit oignon never saw (raced a CLOSED).
     /// That must not hide a perfectly good BUILT circuit.
     #[test]
     fn current_exit_with_unknown_stream_circuit_falls_back_to_built() {

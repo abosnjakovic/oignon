@@ -1,23 +1,23 @@
 # Tor lifecycle
 
-rustor owns Tor. It replaced the `tor-on`/`tor-off` shell functions: starting,
+oignon owns Tor. It replaced the `tor-on`/`tor-off` shell functions: starting,
 stopping, proxy management, and exit-IP verification all live in the TUI.
 
 ## Ownership model
 
 At launch:
 
-- **No `tor` binary anywhere** → rustor offers to download the official Tor
+- **No `tor` binary anywhere** → oignon offers to download the official Tor
   Expert Bundle (version and sha256 pinned in `daemon.rs`) into
-  `~/.local/share/rustor/`, ad-hoc code-signs the binaries (Apple Silicon
+  `~/.local/share/oignon/`, ad-hoc code-signs the binaries (Apple Silicon
   kills unsigned arm64 executables), and uses that. A `tor` on PATH always
   wins over the bundled copy.
-- **Tor not running** → rustor spawns `tor` as a *child process*, using
+- **Tor not running** → oignon spawns `tor` as a *child process*, using
   `~/.config/tor/torrc` when it exists and sane default flags otherwise (see
   [configuration.md](configuration.md)) — never `--runasdaemon`, so quitting
-  rustor takes Tor down.
-  `kill_on_drop` backstops a rustor panic: no orphaned Tor, ever.
-- **Tor already running** → rustor adopts it by pid and owns it the same way.
+  oignon takes Tor down.
+  `kill_on_drop` backstops an oignon panic: no orphaned Tor, ever.
+- **Tor already running** → oignon adopts it by pid and owns it the same way.
   Quit kills it too. No stray daemons.
 
 The TUI opens immediately either way; the reconnect loop (exponential
@@ -29,9 +29,9 @@ just-spawned Tor that is still bootstrapping simply shows "waiting for tor…".
 Every stop path runs the same sequence — **proxy off first, then Tor** — because
 a dead Tor behind an enabled SOCKS proxy takes the whole network down:
 
-- `q` / Esc — quit rustor: proxy off, SIGTERM Tor (5 s grace, then SIGKILL),
+- `q` / Esc — quit oignon: proxy off, SIGTERM Tor (5 s grace, then SIGKILL),
   terminal restored. Shutdown errors print after terminal restore.
-- `t` — stop Tor but keep rustor open: proxy off, Tor stopped, reconnect
+- `t` — stop Tor but keep oignon open: proxy off, Tor stopped, reconnect
   retries suppressed (no spam against a deliberately stopped daemon). `t`
   again starts a fresh child and the loop reattaches.
 
@@ -61,10 +61,10 @@ differ (multi-homed exits); that is why both are shown.
 ## CLI
 
 ```
-rustor          # start/adopt Tor, exits wherever
-rustor de       # spawn Tor with --ExitNodes {de}
+oignon          # start/adopt Tor, exits wherever
+oignon de       # spawn Tor with --ExitNodes {de}
 ```
 
-The country argument applies only when rustor spawns Tor; an adopted Tor
+The country argument applies only when oignon spawns Tor; an adopted Tor
 keeps its configuration (change it live with `e`). Invalid codes exit with a
 usage line and status 2.

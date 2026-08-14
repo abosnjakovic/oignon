@@ -1,4 +1,4 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::process::Command;
 
 // ponytail: the network service is hardcoded to Wi-Fi, matching tor-on.fish.
@@ -23,7 +23,11 @@ fn run(args: &[&str]) -> Result<String> {
         .output()
         .context("running networksetup")?;
     if !out.status.success() {
-        bail!("networksetup {:?}: {}", args, String::from_utf8_lossy(&out.stderr).trim());
+        bail!(
+            "networksetup {:?}: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -39,7 +43,11 @@ pub fn set_enabled(on: bool) -> Result<()> {
     if on {
         run(&["-setsocksfirewallproxy", SERVICE, HOST, PORT])?;
     }
-    run(&["-setsocksfirewallproxystate", SERVICE, if on { "on" } else { "off" }])?;
+    run(&[
+        "-setsocksfirewallproxystate",
+        SERVICE,
+        if on { "on" } else { "off" },
+    ])?;
     Ok(())
 }
 

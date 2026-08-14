@@ -1,6 +1,6 @@
 # The control protocol
 
-rustor speaks Tor's control protocol over TCP to `127.0.0.1:9051`. The parser
+oignon speaks Tor's control protocol over TCP to `127.0.0.1:9051`. The parser
 is hand-rolled (~150 lines) and unit-tested; see [architecture.md](architecture.md)
 for why no crate is used.
 
@@ -54,7 +54,7 @@ picks a circuit, and the exit derivation skips them.
 1. `GETINFO ns/id/<fp>` → the `r` line carries nickname and IP
 2. `GETINFO ip-to-country/<ip>` → two-letter country code from Tor's GeoIP
    database (see [configuration.md](configuration.md) — without the GeoIP
-   files this answers `551` and rustor shows `??`)
+   files this answers `551` and oignon shows `??`)
 
 Results are cached by fingerprint. The same guard appears in every circuit,
 so the cache settles quickly.

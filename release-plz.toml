@@ -1,0 +1,20 @@
+# Configuration for release-plz (https://release-plz.dev)
+#
+# Used by the one-click "Release" workflow (.github/workflows/release.yml).
+# That workflow runs `release-plz update` to bump Cargo.toml + CHANGELOG.md
+# from Conventional Commits, then commits + tags + pushes in one job before
+# building artefacts, publishing crates, and updating Homebrew.
+
+[workspace]
+# Tag name format. NEVER combine with another tag-prefix knob — oversee's
+# history collected vv0.1.8-style artefacts that way.
+git_tag_name = "v{{ version }}"
+
+# release.yml's create-release job creates the GitHub Release. Don't double up.
+git_release_enable = false
+
+# release.yml's publish-crates job runs `cargo publish`. Don't double-publish.
+publish = false
+
+# Always update CHANGELOG.md as part of the release.
+changelog_update = true
