@@ -7,6 +7,7 @@ mod ui;
 use anyhow::Result;
 use app::{filter_countries, App, Focus};
 use control::{connect, parse_exit_conf, Control, TorEvent, CONTROL_ADDR};
+use daemon::Daemon;
 use crossterm::event::{Event, EventStream, KeyCode, KeyEventKind};
 use futures::StreamExt;
 use std::time::Duration;
@@ -34,38 +35,73 @@ impl Conn {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    // Fail loudly, before taking over the terminal, if Tor is not listening.
-    if tokio::net::TcpStream::connect(CONTROL_ADDR).await.is_err() {
-        eprintln!("No Tor control port at {CONTROL_ADDR}.");
-        eprintln!("Start Tor with `tor-on`, and ensure torrc has:");
-        eprintln!("    ControlPort 9051");
-        eprintln!("    CookieAuthentication 1");
-        std::process::exit(1);
-    }
+    let country = match std::env::args().nth(1) {
+        Some(arg) => match daemon::valid_country(&arg) {
+            Some(cc) => Some(cc),
+            None => {
+                eprintln!("usage: rustor [country-code]   (2 letters, e.g. `rustor de`)");
+                std::process::exit(2);
+            }
+        },
+        None => None,
+    };
+
+    // Adopt a running Tor, else spawn our own — both end up owned.
+    let daemon = match daemon::find_running() {
+        Ok(Some(pid)) => Daemon::Adopted(pid),
+        Ok(None) => match daemon::start(country.as_deref()) {
+            Ok(d) => d,
+            Err(error) => {
+                eprintln!("starting tor: {error:#}");
+                std::process::exit(1);
+            }
+        },
+        Err(error) => {
+            eprintln!("checking for tor: {error:#}");
+            std::process::exit(1);
+        }
+    };
 
     let mut terminal = ratatui::init();
-    let result = run(&mut terminal).await;
+    let result = run(&mut terminal, Some(daemon), country).await;
     ratatui::restore();
-    result
+
+    // Shutdown after terminal restore so failures print normally.
+    // Proxy off first: a dead Tor behind an enabled proxy kills the network.
+    if let Err(error) = proxy::set_enabled(false) {
+        eprintln!("proxy off: {error:#}");
+    }
+    match result {
+        Ok(Some(daemon)) => {
+            if let Err(error) = daemon.stop().await {
+                eprintln!("stopping tor: {error:#}");
+            }
+            Ok(())
+        }
+        Ok(None) => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
-async fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
+async fn run(
+    terminal: &mut ratatui::DefaultTerminal,
+    mut daemon: Option<Daemon>,
+    country: Option<String>,
+) -> Result<Option<Daemon>> {
     let mut app = App {
         proxy_on: proxy::is_enabled().unwrap_or(false),
+        status: Some("waiting for tor…".into()),
         ..Default::default()
     };
 
-    let (mut conn, mut events) = match connect(CONTROL_ADDR).await {
-        Ok((mut control, events)) => {
-            app.connected = true;
-            read_exit_conf(&mut app, &mut control).await;
-            (Conn::Up(control), events)
-        }
-        Err(error) => {
-            app.status = Some(error.to_string());
-            (Conn::down_now(), mpsc::channel(1).1)
-        }
-    };
+    // The reconnect loop performs the first connect — a just-spawned Tor
+    // is not listening yet, so starting Down unifies both paths.
+    let mut conn = Conn::down_now();
+    let mut events = mpsc::channel(1).1;
+
+    // ponytail: last write wins if verify triggers overlap; a stale result
+    // shows for one fetch window at most. Track a generation if it bites.
+    let (verify_tx, mut verify_rx) = mpsc::channel::<Option<String>>(4);
 
     let mut keys = EventStream::new();
     let mut tick = interval(Duration::from_millis(100));
@@ -77,7 +113,7 @@ async fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
             Some(Ok(event)) = keys.next() => {
                 if let Event::Key(key) = event
                     && key.kind == KeyEventKind::Press {
-                        handle_key(key.code, &mut app, &mut conn).await;
+                        handle_key(key.code, &mut app, &mut conn, &mut daemon, &country, &verify_tx).await;
                     }
             }
             // Guarded to `Up`: while `Down`, `events` is a closed placeholder
@@ -103,30 +139,57 @@ async fn run(terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
                     }
                 }
             }
+            Some(result) = verify_rx.recv() => {
+                app.verifying = false;
+                if result.is_none() {
+                    app.status = Some("exit IP verify failed".into());
+                }
+                app.external_ip = result;
+            }
             _ = tick.tick() => {
-                if let Conn::Down { retry_at, backoff } = conn {
-                    app.connected = false;
-                    if Instant::now() >= retry_at {
-                        match connect(CONTROL_ADDR).await {
-                            Ok((mut control, new_events)) => {
-                                app.on_reconnect();
-                                app.connected = true;
-                                app.status = None;
-                                read_exit_conf(&mut app, &mut control).await;
-                                conn = Conn::Up(control);
-                                events = new_events;
-                            }
-                            Err(error) => {
-                                app.status = Some(format!("reconnect failed: {error}"));
-                                conn = Conn::backed_off(backoff);
+                // Retry only while a daemon exists — a deliberately stopped
+                // Tor must not trigger reconnect spam.
+                if daemon.is_some()
+                    && let Conn::Down { retry_at, backoff } = conn {
+                        app.connected = false;
+                        if Instant::now() >= retry_at {
+                            match connect(CONTROL_ADDR).await {
+                                Ok((mut control, new_events)) => {
+                                    app.on_reconnect();
+                                    app.connected = true;
+                                    app.status = None;
+                                    read_exit_conf(&mut app, &mut control).await;
+                                    // Proxy follows Tor: on once connected.
+                                    if let Err(error) = proxy::set_enabled(true) {
+                                        app.status = Some(error.to_string());
+                                    }
+                                    app.proxy_on = proxy::is_enabled().unwrap_or(app.proxy_on);
+                                    spawn_verify(&mut app, &verify_tx);
+                                    conn = Conn::Up(control);
+                                    events = new_events;
+                                }
+                                Err(error) => {
+                                    app.status = Some(format!("reconnect failed: {error}"));
+                                    conn = Conn::backed_off(backoff);
+                                }
                             }
                         }
                     }
-                }
             }
         }
     }
-    Ok(())
+    Ok(daemon)
+}
+
+/// Kick off an external IP check through Tor. The result arrives on the
+/// verify channel; the fetch itself never blocks the render loop.
+fn spawn_verify(app: &mut App, tx: &mpsc::Sender<Option<String>>) {
+    app.verifying = true;
+    app.external_ip = None;
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        let _ = tx.send(daemon::fetch_external_ip().await).await;
+    });
 }
 
 /// Read the exit config Tor already has, so the header's `want:` starts
@@ -170,9 +233,16 @@ async fn fill_relay_cache(app: &mut App, conn: &mut Conn) -> Result<(), String> 
     Err(format!("relay lookup failed: {message}"))
 }
 
-async fn handle_key(code: KeyCode, app: &mut App, conn: &mut Conn) {
+async fn handle_key(
+    code: KeyCode,
+    app: &mut App,
+    conn: &mut Conn,
+    daemon: &mut Option<Daemon>,
+    country: &Option<String>,
+    verify_tx: &mpsc::Sender<Option<String>>,
+) {
     if app.focus == Focus::Picker {
-        handle_picker_key(code, app, conn).await;
+        handle_picker_key(code, app, conn, verify_tx).await;
         return;
     }
     // Help swallows the next keypress — any key closes it, including `?`.
@@ -188,7 +258,9 @@ async fn handle_key(code: KeyCode, app: &mut App, conn: &mut Conn) {
             app.picker.selected = 0;
         }
         KeyCode::Char('n') => {
-            command(app, conn, "SIGNAL NEWNYM", "new circuit requested").await;
+            if command(app, conn, "SIGNAL NEWNYM", "new circuit requested").await {
+                spawn_verify(app, verify_tx);
+            }
         }
         KeyCode::Char('s') => {
             let strict = !app.strict;
@@ -206,12 +278,45 @@ async fn handle_key(code: KeyCode, app: &mut App, conn: &mut Conn) {
             // Re-read rather than assume the write took effect.
             app.proxy_on = proxy::is_enabled().unwrap_or(app.proxy_on);
         }
+        KeyCode::Char('t') => match daemon.take() {
+            Some(d) => {
+                // Proxy off FIRST — never leave it pointing at a dead Tor.
+                if let Err(error) = proxy::set_enabled(false) {
+                    app.status = Some(error.to_string());
+                }
+                app.proxy_on = proxy::is_enabled().unwrap_or(false);
+                app.on_reconnect();
+                app.connected = false;
+                app.external_ip = None;
+                app.verifying = false;
+                *conn = Conn::down_now();
+                // ponytail: stop() can block the render loop up to 5 s if Tor
+                // ignores SIGTERM; move to a task if it ever stutters.
+                app.status = Some(match d.stop().await {
+                    Ok(()) => "tor stopped — t starts it".into(),
+                    Err(error) => format!("stopping tor: {error}"),
+                });
+            }
+            None => match daemon::start(country.as_deref()) {
+                Ok(d) => {
+                    *daemon = Some(d);
+                    app.status = Some("starting tor…".into());
+                    *conn = Conn::down_now();
+                }
+                Err(error) => app.status = Some(format!("starting tor: {error}")),
+            },
+        },
         KeyCode::Char('?') => app.show_help = true,
         _ => {}
     }
 }
 
-async fn handle_picker_key(code: KeyCode, app: &mut App, conn: &mut Conn) {
+async fn handle_picker_key(
+    code: KeyCode,
+    app: &mut App,
+    conn: &mut Conn,
+    verify_tx: &mpsc::Sender<Option<String>>,
+) {
     let matches = filter_countries(&app.picker.query);
     match code {
         KeyCode::Esc => app.focus = Focus::Main,
@@ -230,9 +335,11 @@ async fn handle_picker_key(code: KeyCode, app: &mut App, conn: &mut Conn) {
             // SETCONF alone leaves existing circuits on their old exit.
             // NEWNYM forces new streams onto new circuits.
             let set = format!("SETCONF ExitNodes={{{code}}}");
-            if command(app, conn, &set, &format!("exit set to {name}")).await {
-                command(app, conn, "SIGNAL NEWNYM", &format!("exit set to {name}")).await;
+            if command(app, conn, &set, &format!("exit set to {name}")).await
+                && command(app, conn, "SIGNAL NEWNYM", &format!("exit set to {name}")).await
+            {
                 app.exit_country = Some(code.to_string());
+                spawn_verify(app, verify_tx);
             }
             app.focus = Focus::Main;
         }
