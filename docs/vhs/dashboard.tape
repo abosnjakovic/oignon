@@ -6,7 +6,7 @@ Set Height 720
 Set Padding 10
 
 Hide
-Type "./target/debug/oignon"
+Type "./target/debug/oi"
 Show
 Enter
 Sleep 8s

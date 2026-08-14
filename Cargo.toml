@@ -11,6 +11,10 @@ readme = "README.md"
 keywords = ["tor", "vpn", "privacy", "tui", "macos"]
 categories = ["command-line-utilities", "network-programming"]
 
+[[bin]]
+name = "oi"
+path = "src/main.rs"
+
 [dependencies]
 anyhow = "1"
 crossterm = { version = "0.29", features = ["event-stream"] }

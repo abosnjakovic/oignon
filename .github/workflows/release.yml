@@ -170,7 +170,7 @@ jobs:
           TARGET: ${{ matrix.target }}
           VERSION: ${{ needs.bump-and-tag.outputs.version }}
         run: |
-          out=$("./target/${TARGET}/release/oignon" --version)
+          out=$("./target/${TARGET}/release/oi" --version)
           echo "$out"
           echo "$out" | grep -F "$VERSION"
 
@@ -182,7 +182,7 @@ jobs:
         run: |
           cd "target/$TARGET/release"
           archive="oignon-$VERSION-$SUFFIX.tar.gz"
-          tar czf "$archive" oignon
+          tar czf "$archive" oi
           ls -la "$archive"
 
       - name: Upload Release Asset
@@ -257,11 +257,11 @@ jobs:
             end
 
             def install
-              bin.install "oignon"
+              bin.install "oi"
             end
 
             test do
-              assert_match version.to_s, shell_output("#{bin}/oignon --version")
+              assert_match version.to_s, shell_output("#{bin}/oi --version")
             end
           end
           EOF

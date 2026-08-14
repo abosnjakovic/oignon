@@ -52,7 +52,7 @@ async fn main() -> Result<()> {
         Some(arg) => match daemon::valid_country(&arg) {
             Some(cc) => Some(cc),
             None => {
-                eprintln!("usage: oignon [country-code]   (2 letters, e.g. `oignon de`)");
+                eprintln!("usage: oi [country-code]   (2 letters, e.g. `oi de`)");
                 std::process::exit(2);
             }
         },

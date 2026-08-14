@@ -41,10 +41,10 @@ or
 
 ## Run
 
-    oignon              # starts Tor if needed, adopts it if running
-    oignon de           # same, requesting exits in Germany
+    oi                  # starts Tor if needed, adopts it if running
+    oi de               # same, requesting exits in Germany
 
-(or `cargo run` / `cargo run de` from a checkout)
+(the installed command is `oi`; use `cargo run` / `cargo run de` from a checkout)
 
 Quitting oignon stops Tor and disables the Wi-Fi SOCKS proxy. A Tor found
 already running at launch is adopted and owned — quit stops it too.

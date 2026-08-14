@@ -61,9 +61,11 @@ differ (multi-homed exits); that is why both are shown.
 ## CLI
 
 ```
-oignon          # start/adopt Tor, exits wherever
-oignon de       # spawn Tor with --ExitNodes {de}
+oi              # start/adopt Tor, exits wherever
+oi de           # spawn Tor with --ExitNodes {de}
 ```
+
+(The package is `oignon`; the installed binary is the shorthand `oi`.)
 
 The country argument applies only when oignon spawns Tor; an adopted Tor
 keeps its configuration (change it live with `e`). Invalid codes exit with a
