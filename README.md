@@ -1,14 +1,16 @@
 # rustor
 
-A terminal UI for a running Tor daemon on macOS. Live bandwidth, circuits and
-streams; changes exit country without restarting Tor.
+A terminal UI that owns Tor on macOS. Starts Tor when it is not running,
+adopts one that is, shows live bandwidth, circuits and streams, changes exit
+country without restarting, verifies the real exit IP through Tor itself —
+and stops Tor (and the Wi-Fi proxy) when you quit.
 
-rustor attaches to a Tor that is already running — it never starts or stops Tor.
-Start Tor first with `tor-on`.
+The `tor-on`/`tor-off` shell functions are no longer needed; rustor replaces
+them.
 
 ## Requirements
 
-`torrc` must expose the control port:
+`~/.config/tor/torrc` must expose the control port:
 
     SOCKSPort 9050
     ControlPort 9051
@@ -21,16 +23,17 @@ rather than guessing, so a custom `DataDirectory` works unchanged.
 
 ## Run
 
-    cargo run
+    cargo run           # starts Tor if needed, adopts it if running
+    cargo run de        # same, requesting exits in Germany
 
-If the control port isn't up, rustor prints the torrc lines it needs and exits
-without touching the terminal.
+Quitting rustor stops Tor and disables the Wi-Fi SOCKS proxy. A Tor found
+already running at launch is adopted and owned — quit stops it too.
 
 ## Keys
 
 | Key | Action |
 |-----|--------|
-| `q` / Esc | quit (Tor keeps running) |
+| `q` / Esc | quit (stops Tor, proxy off) |
 | `e` | choose exit country |
 | `n` | new circuit (`SIGNAL NEWNYM`) |
 | `p` | toggle the Wi-Fi SOCKS proxy |
@@ -43,6 +46,11 @@ cancel.
 
 ## Notes
 
+The header's `exit:` is the relay your traffic actually leaves through,
+derived from live circuit and stream events; `want:` is what you asked for.
+`ip:` is the exit IP verified through Tor via check.torproject.org, refreshed
+after connect and after every exit change.
+
 Changing the exit sends `SETCONF ExitNodes={cc}` followed by `SIGNAL NEWNYM` —
 the config change alone leaves existing circuits on their old exit, so the new
 circuit is what actually moves your traffic.
@@ -50,10 +58,10 @@ circuit is what actually moves your traffic.
 By default `StrictNodes` is off: if the chosen country has no usable exit, Tor
 silently falls back to another. Press `s` to fail instead of falling back.
 
-The network service is hardcoded to `Wi-Fi`, matching the `tor-on`/`tor-off`
-shell functions. Ethernet and tethering are not handled yet.
+The network service is hardcoded to `Wi-Fi`. Ethernet and tethering are not
+handled yet.
 
 ## Design
 
-See `docs/superpowers/specs/` for the design and `docs/superpowers/plans/` for
-the implementation plan.
+See `docs/superpowers/specs/` for the designs and `docs/superpowers/plans/`
+for the implementation plans.

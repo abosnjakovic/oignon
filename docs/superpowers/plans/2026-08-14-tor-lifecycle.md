@@ -675,6 +675,37 @@ With no Tor running (`pkill -x tor` first if needed):
 
 Record outcomes in this plan file under a "Task 4 e2e results" heading.
 
+## Task 4 e2e results (2026-08-14, tmux-driven)
+
+1. Adoption: launched with a running Tor — adopted, connected, proxy on,
+   IP verified. PASS (after fix below).
+2. `t` stop: Tor dead, proxy `Enabled: No`, circuits cleared, no
+   reconnect spam. PASS.
+3. `t` start: respawned, reconnected, proxy on, new exit shown, IP
+   re-verified. PASS.
+4. `e` → Germany: `want: de`, NEWNYM dropped circuits, verify re-ran
+   (timed out once during slow rebuild — status line reported it,
+   as designed). PASS.
+5. `q`: Tor dead (both adopted and spawned instances across runs),
+   proxy off, terminal restored. PASS.
+6. `rustor d1`: usage line, exit code 2. PASS.
+
+Defects found by e2e, fixed in the same branch:
+
+- Circuits built before attach never appeared (`exit: none` on adopted
+  Tor) — CIRC events predate the subscription. Fixed by seeding from
+  `GETINFO circuit-status` at every connect (`parse_circuit_status`).
+- Every relay showed `[??]` — Nix's tor ships no GeoIP data, so
+  `ip-to-country` answers 551. Fixed by downloading the Tor Project
+  geoip/geoip6 databases to `~/.config/tor/` and passing `--GeoIPFile`/
+  `--GeoIPv6File` when present.
+- Help overlay still said "quit (Tor keeps running)" — stale after the
+  ownership change. Reworded to "quit (stops Tor, proxy off)".
+
+Known cosmetic gap: while Tor is deliberately stopped via `t`, the
+header shows "DISCONNECTED — reconnecting" even though no retry runs;
+the status line ("tor stopped — t starts it") tells the truth.
+
 - [ ] **Step 3: Commit**
 
 Run `but diff`, take the IDs for `README.md` and this plan file:

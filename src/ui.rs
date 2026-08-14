@@ -194,7 +194,7 @@ fn render_picker(frame: &mut Frame, area: Rect, app: &App) {
 
 /// Keybinds shown by the `?` overlay. Wording matches the README key table.
 const HELP: &[(&str, &str)] = &[
-    ("q / Esc", "quit (Tor keeps running)"),
+    ("q / Esc", "quit (stops Tor, proxy off)"),
     ("e", "choose exit country"),
     ("n", "new circuit (SIGNAL NEWNYM)"),
     ("p", "toggle the Wi-Fi SOCKS proxy"),

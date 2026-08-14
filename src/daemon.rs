@@ -46,6 +46,14 @@ pub fn start(country: Option<&str>) -> Result<Daemon> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
+    // Nix's tor ships no GeoIP data; without it `ip-to-country` answers 551
+    // and every relay shows [??]. Pass the databases if the user has them.
+    for (flag, file) in [("--GeoIPFile", "geoip"), ("--GeoIPv6File", "geoip6")] {
+        let path = format!("{home}/.config/tor/{file}");
+        if std::path::Path::new(&path).exists() {
+            cmd.args([flag, &path]);
+        }
+    }
     if let Some(cc) = country {
         cmd.args(["--ExitNodes", &format!("{{{cc}}}")]);
     }

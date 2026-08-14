@@ -157,6 +157,20 @@ pub fn parse_event(line: &str) -> Option<TorEvent> {
     }
 }
 
+/// Convert a `GETINFO circuit-status` reply body into synthetic CIRC
+/// events, for seeding circuits that predate our event subscription —
+/// their real CIRC events fired before we attached and will never arrive.
+pub fn parse_circuit_status(lines: &[String]) -> Vec<TorEvent> {
+    lines
+        .iter()
+        .flat_map(|l| l.lines())
+        .filter_map(|raw| {
+            let line = raw.strip_prefix("circuit-status=").unwrap_or(raw);
+            parse_event(&format!("CIRC {line}"))
+        })
+        .collect()
+}
+
 fn parse_path(tok: &str) -> Vec<Hop> {
     tok.split(',')
         .filter_map(|entry| {
@@ -523,6 +537,26 @@ mod tests {
                 target: "example.com:443".into(),
             })
         );
+    }
+
+    /// The framer folds a `250+circuit-status=` block into one line with
+    /// embedded newlines; the trailing `OK` line must not become a circuit.
+    #[test]
+    fn circuit_status_reply_seeds_circ_events() {
+        let lines = vec![
+            "circuit-status=\n197 BUILT $AAA~guard,$BBB~exit PURPOSE=GENERAL\n85 BUILT $CCC~g2,$DDD~e2 PURPOSE=GENERAL".to_string(),
+            "OK".to_string(),
+        ];
+        let events = parse_circuit_status(&lines);
+        assert_eq!(events.len(), 2);
+        assert!(matches!(&events[0], TorEvent::Circ { id: 197, .. }));
+        assert!(matches!(&events[1], TorEvent::Circ { id: 85, .. }));
+    }
+
+    #[test]
+    fn empty_circuit_status_seeds_nothing() {
+        let lines = vec!["circuit-status=".to_string(), "OK".to_string()];
+        assert!(parse_circuit_status(&lines).is_empty());
     }
 
     #[test]

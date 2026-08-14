@@ -6,7 +6,7 @@ mod ui;
 
 use anyhow::Result;
 use app::{filter_countries, App, Focus};
-use control::{connect, parse_exit_conf, Control, TorEvent, CONTROL_ADDR};
+use control::{connect, parse_circuit_status, parse_exit_conf, Control, TorEvent, CONTROL_ADDR};
 use daemon::Daemon;
 use crossterm::event::{Event, EventStream, KeyCode, KeyEventKind};
 use futures::StreamExt;
@@ -159,6 +159,7 @@ async fn run(
                                     app.connected = true;
                                     app.status = None;
                                     read_exit_conf(&mut app, &mut control).await;
+                                    seed_circuits(&mut app, &mut control).await;
                                     // Proxy follows Tor: on once connected.
                                     if let Err(error) = proxy::set_enabled(true) {
                                         app.status = Some(error.to_string());
@@ -199,6 +200,20 @@ async fn read_exit_conf(app: &mut App, control: &mut Control) {
     match control.cmd("GETCONF ExitNodes StrictNodes").await {
         Ok(reply) => (app.exit_country, app.strict) = parse_exit_conf(&reply.lines),
         Err(error) => app.status = Some(format!("GETCONF failed: {error}")),
+    }
+}
+
+/// Show circuits that existed before we attached. Runs after the event
+/// subscription is live, so a circuit seen by both paths just overwrites
+/// itself in the map.
+async fn seed_circuits(app: &mut App, control: &mut Control) {
+    match control.cmd("GETINFO circuit-status").await {
+        Ok(reply) => {
+            for event in parse_circuit_status(&reply.lines) {
+                app.apply(event);
+            }
+        }
+        Err(error) => app.status = Some(format!("circuit-status failed: {error}")),
     }
 }
 
