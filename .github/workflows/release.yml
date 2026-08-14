@@ -215,7 +215,10 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
-          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          # Formula lives in this same repo; the workflow token's
+          # contents:write suffices, and its pushes deliberately do not
+          # retrigger workflows.
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Calculate SHA256 hashes
         id: sha256
