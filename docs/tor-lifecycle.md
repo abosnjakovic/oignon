@@ -1,0 +1,63 @@
+# Tor lifecycle
+
+rustor owns Tor. It replaced the `tor-on`/`tor-off` shell functions: starting,
+stopping, proxy management, and exit-IP verification all live in the TUI.
+
+## Ownership model
+
+At launch:
+
+- **Tor not running** → rustor spawns `tor -f ~/.config/tor/torrc` as a
+  *child process* — never `--runasdaemon`, so quitting rustor takes Tor down.
+  `kill_on_drop` backstops a rustor panic: no orphaned Tor, ever.
+- **Tor already running** → rustor adopts it by pid and owns it the same way.
+  Quit kills it too. No stray daemons.
+
+The TUI opens immediately either way; the reconnect loop (exponential
+backoff) performs the first connect once Tor's control port answers, so a
+just-spawned Tor that is still bootstrapping simply shows "waiting for tor…".
+
+## Stop paths
+
+Every stop path runs the same sequence — **proxy off first, then Tor** — because
+a dead Tor behind an enabled SOCKS proxy takes the whole network down:
+
+- `q` / Esc — quit rustor: proxy off, SIGTERM Tor (5 s grace, then SIGKILL),
+  terminal restored. Shutdown errors print after terminal restore.
+- `t` — stop Tor but keep rustor open: proxy off, Tor stopped, reconnect
+  retries suppressed (no spam against a deliberately stopped daemon). `t`
+  again starts a fresh child and the loop reattaches.
+
+## Proxy follows Tor
+
+On every successful control-port connect the Wi-Fi SOCKS proxy is switched on
+(`networksetup -setsocksfirewallproxy Wi-Fi 127.0.0.1 9050`); on every stop
+path it is switched off. The `p` key still toggles the proxy independently,
+and the state shown is always re-read from the system, never assumed.
+
+The network service name `Wi-Fi` is hardcoded; Ethernet and tethering are not
+handled yet.
+
+## Verified exit IP
+
+The header's `ip:` field is not inferred from the consensus — it is fetched
+*through Tor* from `https://check.torproject.org/api/ip` (via
+`curl --socks5-hostname`). A response with `IsTor:false` is discarded: showing
+that IP would falsely imply traffic is torified.
+
+Verification re-runs after every connect, every `n` (NEWNYM), and every exit
+country change. The fetch rides a fresh stream, which Tor routes over the new
+circuits — so the verified IP is exactly what the outside world sees. The
+consensus IP of the exit relay and the verified egress IP can legitimately
+differ (multi-homed exits); that is why both are shown.
+
+## CLI
+
+```
+rustor          # start/adopt Tor, exits wherever
+rustor de       # spawn Tor with --ExitNodes {de}
+```
+
+The country argument applies only when rustor spawns Tor; an adopted Tor
+keeps its configuration (change it live with `e`). Invalid codes exit with a
+usage line and status 2.

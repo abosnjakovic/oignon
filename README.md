@@ -18,10 +18,8 @@ them.
     ControlPort 9051
     CookieAuthentication 1
 
-The control port binds loopback only, and cookie auth keeps any secret out of
-your dotfiles — the cookie is 32 random bytes regenerated in Tor's data
-directory on each start. rustor reads the cookie's path from `PROTOCOLINFO`
-rather than guessing, so a custom `DataDirectory` works unchanged.
+For relay countries you also want Tor's GeoIP databases — some packagings
+ship them, Nix's does not. Setup details: [docs/configuration.md](docs/configuration.md).
 
 ## Run
 
@@ -53,21 +51,17 @@ cancel.
 ## Notes
 
 The header's `exit:` is the relay your traffic actually leaves through,
-derived from live circuit and stream events; `want:` is what you asked for.
-`ip:` is the exit IP verified through Tor via check.torproject.org, refreshed
-after connect and after every exit change.
-
-Changing the exit sends `SETCONF ExitNodes={cc}` followed by `SIGNAL NEWNYM` —
-the config change alone leaves existing circuits on their old exit, so the new
-circuit is what actually moves your traffic.
+derived from live circuit and stream events; `want:` is what you asked for;
+`ip:` is the exit IP verified through Tor itself via check.torproject.org.
 
 By default `StrictNodes` is off: if the chosen country has no usable exit, Tor
 silently falls back to another. Press `s` to fail instead of falling back.
 
-The network service is hardcoded to `Wi-Fi`. Ethernet and tethering are not
-handled yet.
+## Documentation
 
-## Design
-
-See `docs/superpowers/specs/` for the designs and `docs/superpowers/plans/`
-for the implementation plans.
+| Page | Covers |
+|---|---|
+| [Architecture](docs/architecture.md) | Module layout, data flow, state model, testing philosophy |
+| [Tor lifecycle](docs/tor-lifecycle.md) | Process ownership, stop paths, proxy follow, verified exit IP, CLI |
+| [Control protocol](docs/control-protocol.md) | Reply framing, handshake, events, geo lookups, exit switching |
+| [Configuration](docs/configuration.md) | torrc, GeoIP setup, macOS proxy, demo recordings |
