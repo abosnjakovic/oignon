@@ -1,5 +1,6 @@
 mod app;
 mod control;
+mod daemon;
 mod proxy;
 mod ui;
 
