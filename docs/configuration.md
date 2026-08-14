@@ -33,16 +33,29 @@ packagings (Homebrew, Debian) ship them; **Nix's tor does not**, and without
 them Tor answers `551 GeoIP data not loaded` and rustor shows `??` for every
 relay.
 
-Fix once:
+If rustor installed the Tor Expert Bundle, its GeoIP data at
+`~/.local/share/rustor/data/` is used automatically. Otherwise, fix once:
 
 ```
 curl -o ~/.config/tor/geoip  https://gitlab.torproject.org/tpo/core/tor/-/raw/main/src/config/geoip
 curl -o ~/.config/tor/geoip6 https://gitlab.torproject.org/tpo/core/tor/-/raw/main/src/config/geoip6
 ```
 
-When these files exist, rustor passes `--GeoIPFile`/`--GeoIPv6File` to the
-Tor it spawns automatically. A Tor started by something else needs the
-equivalent lines in torrc, or a restart under rustor (`t` twice).
+rustor passes `--GeoIPFile`/`--GeoIPv6File` to the Tor it spawns, preferring
+the user's `~/.config/tor/` copies over the bundle's. A Tor started by
+something else needs the equivalent lines in torrc, or a restart under
+rustor (`t` twice).
+
+## Bundled Tor
+
+With no `tor` on PATH, rustor offers to download the official Tor Expert
+Bundle from `dist.torproject.org` into `~/.local/share/rustor/`. The version
+and per-architecture sha256 are pinned in `src/daemon.rs`; a checksum
+mismatch aborts the install. The binaries ship unsigned and Apple Silicon
+refuses to run unsigned arm64 code, so rustor ad-hoc signs them
+(`codesign -s -`) after extraction. Updating means bumping the pinned
+version and hashes, or just installing tor with your package manager — PATH
+always wins.
 
 ## macOS proxy
 

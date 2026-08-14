@@ -33,11 +33,98 @@ pub fn valid_country(s: &str) -> Option<String> {
         .then(|| s.to_ascii_lowercase())
 }
 
+/// Tor Expert Bundle pinned for self-install when no `tor` exists.
+pub const BUNDLE_VERSION: &str = "15.0.19";
+const BUNDLE_SHA256: &[(&str, &str)] = &[
+    ("aarch64", "c99cf6f69740a443c7fffaf598ceb0952b3914041507c8afe11bed84a3333eb1"),
+    ("x86_64", "95243f76bcf05d6179d017c3f3e4ece7b53cc58dff1ba617b03a2fe2c8298b5b"),
+];
+
+fn bundle_url(arch: &str) -> String {
+    format!(
+        "https://dist.torproject.org/torbrowser/{BUNDLE_VERSION}/tor-expert-bundle-macos-{arch}-{BUNDLE_VERSION}.tar.gz"
+    )
+}
+
+/// Locate a usable tor binary: PATH first, then a previous bundle download.
+pub fn find_tor(home: &str) -> Option<String> {
+    let on_path = std::process::Command::new("which")
+        .arg("tor")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if on_path {
+        return Some("tor".to_string());
+    }
+    let bundled = format!("{home}/.local/share/rustor/tor/tor");
+    std::path::Path::new(&bundled).exists().then_some(bundled)
+}
+
+/// Download, verify, extract, and sign the Tor Expert Bundle.
+/// Returns the path of the installed tor binary.
+pub async fn install_tor(home: &str) -> Result<String> {
+    let arch = std::env::consts::ARCH;
+    let sha = BUNDLE_SHA256
+        .iter()
+        .find(|(a, _)| *a == arch)
+        .map(|(_, s)| *s)
+        .with_context(|| format!("no pinned bundle for architecture {arch}"))?;
+
+    let dest = format!("{home}/.local/share/rustor");
+    std::fs::create_dir_all(&dest).context("creating ~/.local/share/rustor")?;
+    let tarball = format!("{dest}/tor-expert-bundle.tar.gz");
+
+    eprintln!("downloading Tor Expert Bundle {BUNDLE_VERSION} ({arch})…");
+    let status = Command::new("curl")
+        .args(["-sf", "--max-time", "300", "-o", &tarball, &bundle_url(arch)])
+        .status()
+        .await
+        .context("running curl")?;
+    if !status.success() {
+        bail!("download failed");
+    }
+
+    // Refuse anything that does not match the pinned checksum.
+    let out = Command::new("shasum").args(["-a", "256", &tarball]).output().await?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let got = stdout.split_whitespace().next().unwrap_or("");
+    if got != sha {
+        let _ = std::fs::remove_file(&tarball);
+        bail!("checksum mismatch for {}: got {got}", bundle_url(arch));
+    }
+
+    let status = Command::new("tar")
+        .args(["-xzf", &tarball, "-C", &dest, "tor", "data"])
+        .status()
+        .await
+        .context("running tar")?;
+    let _ = std::fs::remove_file(&tarball);
+    if !status.success() {
+        bail!("extracting bundle failed");
+    }
+
+    // Ad-hoc sign: Apple Silicon SIGKILLs unsigned arm64 binaries, and the
+    // bundle ships unsigned. `-f` re-signs on reinstall.
+    let tor_bin = format!("{dest}/tor/tor");
+    let mut to_sign = vec![tor_bin.clone()];
+    for entry in std::fs::read_dir(format!("{dest}/tor"))?.flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|e| e == "dylib") {
+            to_sign.push(path.to_string_lossy().into_owned());
+        }
+    }
+    let status = Command::new("codesign").args(["-s", "-", "-f"]).args(&to_sign).status().await?;
+    if !status.success() {
+        bail!("codesign failed");
+    }
+    eprintln!("installed to {tor_bin}");
+    Ok(tor_bin)
+}
+
 /// Spawn Tor as a child process — never `--runasdaemon`, quitting rustor
 /// must take Tor down. `kill_on_drop` is the panic backstop.
-pub fn start(country: Option<&str>) -> Result<Daemon> {
+pub fn start(tor_bin: &str, country: Option<&str>) -> Result<Daemon> {
     let home = std::env::var("HOME").context("HOME not set")?;
-    let mut cmd = Command::new("tor");
+    let mut cmd = Command::new(tor_bin);
     cmd.args(tor_config_args(&home))
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -64,11 +151,17 @@ fn tor_config_args(home: &str) -> Vec<String> {
             .to_vec()
     };
     for (flag, file) in [("--GeoIPFile", "geoip"), ("--GeoIPv6File", "geoip6")] {
-        let path = format!("{home}/.config/tor/{file}");
-        if std::path::Path::new(&path).exists() {
-            args.push(flag.to_string());
-            args.push(path);
-        }
+        let user = format!("{home}/.config/tor/{file}");
+        let bundled = format!("{home}/.local/share/rustor/data/{file}");
+        let path = if std::path::Path::new(&user).exists() {
+            user
+        } else if std::path::Path::new(&bundled).exists() {
+            bundled
+        } else {
+            continue;
+        };
+        args.push(flag.to_string());
+        args.push(path);
     }
     args
 }
@@ -205,6 +298,37 @@ mod tests {
         let torrc = format!("{home}/.config/tor/torrc");
         std::fs::write(&torrc, "ControlPort 9051\n").unwrap();
         assert_eq!(tor_config_args(&home), ["-f", &torrc]);
+    }
+
+    #[test]
+    fn bundle_url_embeds_arch_and_version() {
+        assert_eq!(
+            bundle_url("aarch64"),
+            format!("https://dist.torproject.org/torbrowser/{BUNDLE_VERSION}/tor-expert-bundle-macos-aarch64-{BUNDLE_VERSION}.tar.gz")
+        );
+    }
+
+    /// A user-managed geoip beats the bundle's copy.
+    #[test]
+    fn user_geoip_wins_over_bundled() {
+        let home = scratch_home("geoip-precedence");
+        let user = format!("{home}/.config/tor/geoip");
+        std::fs::create_dir_all(format!("{home}/.local/share/rustor/data")).unwrap();
+        std::fs::write(&user, "").unwrap();
+        std::fs::write(format!("{home}/.local/share/rustor/data/geoip"), "").unwrap();
+        let args = tor_config_args(&home);
+        assert!(args.windows(2).any(|w| w == ["--GeoIPFile".to_string(), user.clone()]));
+    }
+
+    /// Bundle data is the fallback when the user has no geoip files.
+    #[test]
+    fn bundled_geoip_used_when_user_has_none() {
+        let home = scratch_home("geoip-bundled");
+        let bundled = format!("{home}/.local/share/rustor/data/geoip");
+        std::fs::create_dir_all(format!("{home}/.local/share/rustor/data")).unwrap();
+        std::fs::write(&bundled, "").unwrap();
+        let args = tor_config_args(&home);
+        assert!(args.windows(2).any(|w| w == ["--GeoIPFile".to_string(), bundled.clone()]));
     }
 
     #[test]

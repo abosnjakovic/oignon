@@ -46,16 +46,47 @@ async fn main() -> Result<()> {
         None => None,
     };
 
-    // Adopt a running Tor, else spawn our own — both end up owned.
+    let home = match std::env::var("HOME") {
+        Ok(home) => home,
+        Err(_) => {
+            eprintln!("HOME not set");
+            std::process::exit(1);
+        }
+    };
+    let mut tor_bin = daemon::find_tor(&home);
+
+    // Adopt a running Tor, else spawn our own — both end up owned. With no
+    // binary anywhere, offer to install the Tor Expert Bundle first.
     let daemon = match daemon::find_running() {
         Ok(Some(pid)) => Daemon::Adopted(pid),
-        Ok(None) => match daemon::start(country.as_deref()) {
-            Ok(d) => d,
-            Err(error) => {
-                eprintln!("starting tor: {error:#}");
-                std::process::exit(1);
+        Ok(None) => {
+            if tor_bin.is_none() {
+                eprint!(
+                    "tor not found. Download Tor Expert Bundle {} (~18 MB) from dist.torproject.org\n  into ~/.local/share/rustor? [y/N] ",
+                    daemon::BUNDLE_VERSION
+                );
+                let mut line = String::new();
+                let _ = std::io::stdin().read_line(&mut line);
+                if !line.trim().eq_ignore_ascii_case("y") {
+                    eprintln!("tor is required. Install it yourself (e.g. `nix profile install nixpkgs#tor`) or answer y.");
+                    std::process::exit(1);
+                }
+                match daemon::install_tor(&home).await {
+                    Ok(bin) => tor_bin = Some(bin),
+                    Err(error) => {
+                        eprintln!("installing tor: {error:#}");
+                        std::process::exit(1);
+                    }
+                }
             }
-        },
+            match daemon::start(tor_bin.as_deref().expect("resolved or installed above"), country.as_deref()) {
+                Ok(d) => d,
+                Err(error) => {
+                    eprintln!("starting tor: {error:#}");
+                    std::process::exit(1);
+                }
+            }
+        }
         Err(error) => {
             eprintln!("checking for tor: {error:#}");
             std::process::exit(1);
@@ -63,7 +94,7 @@ async fn main() -> Result<()> {
     };
 
     let mut terminal = ratatui::init();
-    let result = run(&mut terminal, Some(daemon), country).await;
+    let result = run(&mut terminal, Some(daemon), country, tor_bin).await;
     ratatui::restore();
 
     // Shutdown after terminal restore so failures print normally.
@@ -87,6 +118,7 @@ async fn run(
     terminal: &mut ratatui::DefaultTerminal,
     mut daemon: Option<Daemon>,
     country: Option<String>,
+    tor_bin: Option<String>,
 ) -> Result<Option<Daemon>> {
     let mut app = App {
         proxy_on: proxy::is_enabled().unwrap_or(false),
@@ -113,7 +145,7 @@ async fn run(
             Some(Ok(event)) = keys.next() => {
                 if let Event::Key(key) = event
                     && key.kind == KeyEventKind::Press {
-                        handle_key(key.code, &mut app, &mut conn, &mut daemon, &country, &verify_tx).await;
+                        handle_key(key.code, &mut app, &mut conn, &mut daemon, &country, &tor_bin, &verify_tx).await;
                     }
             }
             // Guarded to `Up`: while `Down`, `events` is a closed placeholder
@@ -259,6 +291,7 @@ async fn handle_key(
     conn: &mut Conn,
     daemon: &mut Option<Daemon>,
     country: &Option<String>,
+    tor_bin: &Option<String>,
     verify_tx: &mpsc::Sender<Option<String>>,
 ) {
     if app.focus == Focus::Picker {
@@ -317,13 +350,18 @@ async fn handle_key(
                     Err(error) => format!("stopping tor: {error}"),
                 });
             }
-            None => match daemon::start(country.as_deref()) {
-                Ok(d) => {
-                    *daemon = Some(d);
-                    app.status = Some("starting tor…".into());
-                    *conn = Conn::down_now();
-                }
-                Err(error) => app.status = Some(format!("starting tor: {error}")),
+            None => match tor_bin {
+                // Download prompts live pre-TUI only; a missing binary here
+                // means the user removed it since startup.
+                None => app.status = Some("no tor binary — restart rustor to download it".into()),
+                Some(bin) => match daemon::start(bin, country.as_deref()) {
+                    Ok(d) => {
+                        *daemon = Some(d);
+                        app.status = Some("starting tor…".into());
+                        *conn = Conn::down_now();
+                    }
+                    Err(error) => app.status = Some(format!("starting tor: {error}")),
+                },
             },
         },
         KeyCode::Char('?') => app.show_help = true,

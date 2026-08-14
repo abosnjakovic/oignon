@@ -7,6 +7,11 @@ stopping, proxy management, and exit-IP verification all live in the TUI.
 
 At launch:
 
+- **No `tor` binary anywhere** → rustor offers to download the official Tor
+  Expert Bundle (version and sha256 pinned in `daemon.rs`) into
+  `~/.local/share/rustor/`, ad-hoc code-signs the binaries (Apple Silicon
+  kills unsigned arm64 executables), and uses that. A `tor` on PATH always
+  wins over the bundled copy.
 - **Tor not running** → rustor spawns `tor` as a *child process*, using
   `~/.config/tor/torrc` when it exists and sane default flags otherwise (see
   [configuration.md](configuration.md)) — never `--runasdaemon`, so quitting

@@ -1,17 +1,25 @@
 # rustor
 
-A terminal UI that owns Tor on macOS. Starts Tor when it is not running,
-adopts one that is, shows live bandwidth, circuits and streams, changes exit
-country without restarting, verifies the real exit IP through Tor itself —
-and stops Tor (and the Wi-Fi proxy) when you quit.
+Use Tor like a VPN with a country of your choice as the exit — from a
+terminal, on macOS.
+
+Strictly, Tor is not a VPN: your traffic hops through three onion relays run
+by strangers instead of one tunnel run by a company you pay. Slower, but no
+single operator sees both you and your destination. rustor makes that feel
+like a VPN anyway: one command routes your Wi-Fi through Tor, `e` picks the
+exit country live, and the header shows your verified exit IP. Quitting
+cleans up — Tor stopped, proxy off.
 
 
 ![live dashboard: bandwidth, circuits, streams, verified exit IP](docs/vhs/dashboard.gif)
 
 ## Requirements
 
-Just `tor` on PATH. No torrc needed — without one, rustor starts Tor with
-sane defaults:
+None. No `tor` on PATH? rustor offers to download the official
+[Tor Expert Bundle](https://www.torproject.org/download/tor/) (pinned
+version, checksum-verified) into `~/.local/share/rustor/` — the bundle also
+ships the GeoIP data, so relay countries just work. No torrc needed either —
+without one, rustor starts Tor with sane defaults:
 
     SOCKSPort 9050
     ControlPort 9051
