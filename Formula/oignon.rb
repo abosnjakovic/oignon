@@ -7,10 +7,10 @@ class Oignon < Formula
   on_macos do
     if Hardware::CPU.arm?
       url "https://github.com/abosnjakovic/oignon/releases/download/v0.1.1/oignon-0.1.1-aarch64-apple-darwin.tar.gz"
-      sha256 "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+      sha256 "567ff416389a99f0a4ecf377a4d2d06f45dc7b52a5df4ae5a95266f64a5c724a"
     else
       url "https://github.com/abosnjakovic/oignon/releases/download/v0.1.1/oignon-0.1.1-x86_64-apple-darwin.tar.gz"
-      sha256 "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+      sha256 "ba112874950757dcf7e1990a432ba133fb233cefebeb4c24f7bf073da1aa0d3e"
     end
   end
 
