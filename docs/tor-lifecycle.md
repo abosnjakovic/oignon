@@ -42,8 +42,11 @@ a dead Tor behind an enabled SOCKS proxy takes the whole network down:
 
 ## Proxy follows Tor, on macOS
 
-On macOS, on every successful control-port connect the Wi-Fi SOCKS proxy is
-switched on (`networksetup -setsocksfirewallproxy Wi-Fi 127.0.0.1 9050`); on
+On macOS, once Tor finishes bootstrapping after each control-port connect, the
+Wi-Fi SOCKS proxy is switched on
+(`networksetup -setsocksfirewallproxy Wi-Fi 127.0.0.1 9050`). Not on connect:
+the control port answers long before Tor can carry traffic, and a proxy on
+that early sends the whole network into a Tor that cannot carry it yet. On
 every stop path it is switched off. The `p` key still toggles the proxy
 independently, and the state shown is always re-read from the system, never
 assumed.
