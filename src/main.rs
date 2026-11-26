@@ -215,9 +215,10 @@ async fn run(
     // Pushed forward whenever one is spawned, so the connect snapshot and the
     // hourly refresh cannot overlap.
     let mut snapshot_at = Instant::now() + SNAPSHOT_EVERY;
-    // Set on connect; the tick starts the check once bootstrap reaches 100 %.
-    // Before that no circuit exists, and the fetch would time out and fail.
-    let mut verify_due = false;
+    // Set on connect; once bootstrap reaches 100 % the tick turns the proxy on
+    // and starts the exit-IP check. Before that no circuit exists: the proxy
+    // would point the whole network at a dead end and the fetch would fail.
+    let mut ready_due = false;
 
     let mut keys = EventStream::new();
     let mut tick = interval(Duration::from_millis(100));
@@ -283,12 +284,7 @@ async fn run(
                                     read_exit_conf(&mut app, &mut control).await;
                                     read_status(&mut app, &mut control).await;
                                     seed_circuits(&mut app, &mut control).await;
-                                    // Proxy follows Tor: on once connected.
-                                    if let Err(error) = proxy::set_enabled(true) {
-                                        app.status = Some(error.to_string());
-                                    }
-                                    app.proxy_on = proxy::is_enabled().unwrap_or(app.proxy_on);
-                                    verify_due = true;
+                                    ready_due = true;
                                     // Due now, but taken by the tick below only once
                                     // bootstrap reaches 100 %.
                                     snapshot_at = Instant::now();
@@ -320,8 +316,13 @@ async fn run(
                     spawn_snapshot(&snapshot_tx);
                     snapshot_at = Instant::now() + SNAPSHOT_EVERY;
                 }
-                if verify_due && matches!(conn, Conn::Up(_)) && app.bootstrap_progress == 100 {
-                    verify_due = false;
+                if ready_due && matches!(conn, Conn::Up(_)) && app.bootstrap_progress == 100 {
+                    ready_due = false;
+                    // Proxy follows Tor, but only once Tor can carry traffic.
+                    if let Err(error) = proxy::set_enabled(true) {
+                        app.status = Some(error.to_string());
+                    }
+                    app.proxy_on = proxy::is_enabled().unwrap_or(app.proxy_on);
                     spawn_verify(&mut app, &verify_tx);
                 }
                 // Rotation is checked only while up: a NEWNYM has nowhere to go
