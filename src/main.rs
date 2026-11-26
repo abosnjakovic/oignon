@@ -284,6 +284,15 @@ async fn run(
                                     read_exit_conf(&mut app, &mut control).await;
                                     read_status(&mut app, &mut control).await;
                                     seed_circuits(&mut app, &mut control).await;
+                                    // A proxy left on by a killed oignon or a Tor that
+                                    // restarted must not send traffic into one that is
+                                    // still bootstrapping; the tick turns it back on.
+                                    if app.proxy_on && app.bootstrap_progress < 100 {
+                                        if let Err(error) = proxy::set_enabled(false) {
+                                            app.status = Some(error.to_string());
+                                        }
+                                        app.proxy_on = proxy::is_enabled().unwrap_or(app.proxy_on);
+                                    }
                                     ready_due = true;
                                     // Due now, but taken by the tick below only once
                                     // bootstrap reaches 100 %.
