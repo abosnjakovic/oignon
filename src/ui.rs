@@ -143,6 +143,13 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
             Style::default().fg(Color::DarkGray),
         ));
     }
+    if let Some(transport) = &app.bridges {
+        spans.push(Span::raw("  │  "));
+        spans.push(Span::styled(
+            format!("bridges: {transport}"),
+            Style::default().fg(Color::DarkGray),
+        ));
+    }
     let line = Line::from(spans);
     frame.render_widget(
         Paragraph::new(line).block(Block::default().borders(Borders::ALL).title(" oignon ")),

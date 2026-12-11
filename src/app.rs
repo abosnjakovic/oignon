@@ -84,6 +84,8 @@ pub struct App {
     pub rotate_every: Option<Duration>,
     /// When the next automatic NEWNYM is due. `None` while rotation is off.
     pub rotate_at: Option<Instant>,
+    /// The bridge transport Tor was started with, from `--bridges`.
+    pub bridges: Option<String>,
 }
 
 impl App {

@@ -63,6 +63,39 @@ hand without it fails with `libevent-2.1.so.7: cannot open shared object
 file`. Updating means bumping the pinned version and hashes, or just
 installing tor with your package manager — PATH always wins.
 
+## Bridges
+
+Where Tor itself is blocked, `oi --bridges obfs4` or `oi --bridges snowflake`
+connects through a bridge instead of a public guard. A country code still
+works alongside it: `oi --bridges obfs4 de`.
+
+The bridge lines are the built-in ones the Tor Expert Bundle ships in
+`~/.local/share/oignon/tor/pluggable_transports/pt_config.json`, the same
+list Tor Browser offers. They are public, so a censor can block them; a
+private bridge from [bridges.torproject.org](https://bridges.torproject.org)
+belongs in torrc, which oignon uses verbatim when it exists.
+
+Because only the bundle ships the transports, `--bridges` offers the bundle
+download even when a `tor` is already on PATH — that PATH tor still runs the
+daemon, and it gains the bundle's GeoIP data at the same time. oignon reads
+`pt_config.json` and spawns Tor with:
+
+```
+--UseBridges 1
+--ClientTransportPlugin "<transports> exec <pluggable_transports>/lyrebird"
+--Bridge "<line>"   (one per bridge line; obfs4 has 7, snowflake 2)
+```
+
+`snowflake` runs on `lyrebird` too, but through its own plugin entry.
+Repeated `--Bridge` arguments accumulate, and a command-line value replaces
+the torrc's for the same option.
+
+Bridges are spawn-time arguments, so `--bridges` with a Tor already running
+exits with an error: stop that Tor and start again under oignon. The first
+hop is then a bridge, which is not in the consensus — `GETINFO ns/id` answers
+`552` for it — so it shows as `bridge [??]` while the later hops resolve
+normally. The header shows `bridges: obfs4` for as long as that Tor runs.
+
 ## Proxy
 
 On macOS oignon drives the system SOCKS proxy directly:

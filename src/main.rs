@@ -10,7 +10,7 @@ mod ui;
 use anyhow::Result;
 use app::{App, Focus, filter_countries};
 use control::{
-    CONTROL_ADDR, Control, Snapshot, TorEvent, connect, parse_bootstrap_phase,
+    CONTROL_ADDR, Control, Relay, Snapshot, TorEvent, connect, parse_bootstrap_phase,
     parse_circuit_status, parse_exit_conf, parse_version_warning,
 };
 use crossterm::event::{Event, EventStream, KeyCode, KeyEventKind};
@@ -54,19 +54,20 @@ impl Conn {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let country = match std::env::args().nth(1) {
-        Some(arg) if arg == "--version" || arg == "-V" => {
-            println!("oignon {}", env!("CARGO_PKG_VERSION"));
-            return Ok(());
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        println!("oignon {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    let (bridges, country) = match parse_args(&args) {
+        Ok(parsed) => parsed,
+        Err(message) => {
+            eprintln!("{message}");
+            eprintln!(
+                "usage: oi [--bridges obfs4|snowflake] [country-code]   (e.g. `oi --bridges obfs4 de`)"
+            );
+            std::process::exit(2);
         }
-        Some(arg) => match daemon::valid_country(&arg) {
-            Some(cc) => Some(cc),
-            None => {
-                eprintln!("usage: oi [country-code]   (2 letters, e.g. `oi de`)");
-                std::process::exit(2);
-            }
-        },
-        None => None,
     };
 
     let home = match std::env::var("HOME") {
@@ -81,11 +82,30 @@ async fn main() -> Result<()> {
     // Adopt a running Tor, else spawn our own — both end up owned. With no
     // binary anywhere, offer to install the Tor Expert Bundle first.
     let daemon = match daemon::find_running() {
-        Ok(Some(pid)) => Daemon::Adopted(pid),
+        Ok(Some(pid)) => {
+            // Bridges are spawn-time arguments; an adopted Tor already chose
+            // how it reaches the network.
+            if bridges.is_some() {
+                eprintln!(
+                    "--bridges needs a tor oignon starts itself; stop the running tor and restart under oignon"
+                );
+                std::process::exit(2);
+            }
+            Daemon::Adopted(pid)
+        }
         Ok(None) => {
-            if tor_bin.is_none() {
+            // Only the bundle ships pluggable transports, so bridges need it
+            // even when a tor from PATH will run the daemon.
+            let want_pt =
+                bridges.is_some() && !std::path::Path::new(&daemon::pt_dir(&home)).exists();
+            if tor_bin.is_none() || want_pt {
+                let reason = if tor_bin.is_none() {
+                    "tor not found"
+                } else {
+                    "bridges need the bundle's pluggable transports"
+                };
                 eprint!(
-                    "tor not found. Download Tor Expert Bundle {} (~18 MB) from archive.torproject.org\n  into ~/.local/share/oignon? [y/N] ",
+                    "{reason}. Download Tor Expert Bundle {} (~18 MB) from archive.torproject.org\n  into ~/.local/share/oignon? [y/N] ",
                     daemon::BUNDLE_VERSION
                 );
                 let mut line = String::new();
@@ -97,7 +117,9 @@ async fn main() -> Result<()> {
                     std::process::exit(1);
                 }
                 match daemon::install_tor(&home).await {
-                    Ok(bin) => tor_bin = Some(bin),
+                    // A tor from PATH keeps running the daemon; it gains the
+                    // bundle's GeoIP through `tor_config_args`.
+                    Ok(bin) => tor_bin = tor_bin.or(Some(bin)),
                     Err(error) => {
                         eprintln!("installing tor: {error:#}");
                         std::process::exit(1);
@@ -107,6 +129,7 @@ async fn main() -> Result<()> {
             match daemon::start(
                 tor_bin.as_deref().expect("resolved or installed above"),
                 country.as_deref(),
+                bridges.as_deref(),
             ) {
                 Ok(d) => d,
                 Err(error) => {
@@ -122,7 +145,7 @@ async fn main() -> Result<()> {
     };
 
     let mut terminal = ratatui::init();
-    let result = run(&mut terminal, Some(daemon), country, tor_bin).await;
+    let result = run(&mut terminal, Some(daemon), country, tor_bin, bridges).await;
     ratatui::restore();
 
     // Shutdown after terminal restore so failures print normally.
@@ -142,15 +165,40 @@ async fn main() -> Result<()> {
     }
 }
 
+/// `oi [--bridges obfs4|snowflake] [country-code]`, in either order.
+/// Returns the transport and the country, or the reason the line is wrong.
+fn parse_args(args: &[String]) -> Result<(Option<String>, Option<String>), String> {
+    let (mut bridges, mut country) = (None, None);
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        if arg == "--bridges" {
+            let name = rest.next().ok_or("--bridges needs obfs4 or snowflake")?;
+            bridges = Some(
+                daemon::valid_transport(name)
+                    .ok_or_else(|| format!("unknown transport `{name}`"))?
+                    .to_string(),
+            );
+        } else {
+            country = Some(
+                daemon::valid_country(arg)
+                    .ok_or_else(|| format!("`{arg}` is not a 2-letter country code"))?,
+            );
+        }
+    }
+    Ok((bridges, country))
+}
+
 async fn run(
     terminal: &mut ratatui::DefaultTerminal,
     mut daemon: Option<Daemon>,
     country: Option<String>,
     tor_bin: Option<String>,
+    bridges: Option<String>,
 ) -> Result<Option<Daemon>> {
     let mut app = App {
         proxy_on: proxy::is_enabled().unwrap_or(false),
         status: Some("waiting for tor…".into()),
+        bridges,
         ..Default::default()
     };
 
@@ -362,8 +410,24 @@ async fn fill_relay_cache(app: &mut App, conn: &mut Conn) -> Result<(), String> 
                 app.relays.insert(fp, relay);
             }
             Err(error) => {
-                failure = Some(error.to_string());
-                break;
+                let message = error.to_string();
+                if message.contains("control connection closed") {
+                    failure = Some(message);
+                    break;
+                }
+                // A bridge is not in the consensus, so `ns/id` answers 552 for
+                // it. Without a placeholder the loop would retry it on every
+                // CIRC event and never reach the hops behind it.
+                // ponytail: any other ns/id failure also sticks as "bridge"
+                // until a restart; revisit if Tor grows a transient one.
+                app.relays.insert(
+                    fp,
+                    Relay {
+                        nick: "bridge".into(),
+                        ip: String::new(),
+                        country: "??".into(),
+                    },
+                );
             }
         }
     }
@@ -467,19 +531,25 @@ async fn handle_key(
                     Err(error) => format!("stopping tor: {error}"),
                 });
             }
-            None => match tor_bin {
-                // Download prompts live pre-TUI only; a missing binary here
-                // means the user removed it since startup.
-                None => app.status = Some("no tor binary — restart oignon to download it".into()),
-                Some(bin) => match daemon::start(bin, country.as_deref()) {
-                    Ok(d) => {
-                        *daemon = Some(d);
-                        app.status = Some("starting tor…".into());
-                        *conn = Conn::down_now();
+            None => {
+                // Cloned so the arms below can still borrow `app` mutably.
+                let bridges = app.bridges.clone();
+                match tor_bin {
+                    // Download prompts live pre-TUI only; a missing binary here
+                    // means the user removed it since startup.
+                    None => {
+                        app.status = Some("no tor binary — restart oignon to download it".into())
                     }
-                    Err(error) => app.status = Some(format!("starting tor: {error}")),
-                },
-            },
+                    Some(bin) => match daemon::start(bin, country.as_deref(), bridges.as_deref()) {
+                        Ok(d) => {
+                            *daemon = Some(d);
+                            app.status = Some("starting tor…".into());
+                            *conn = Conn::down_now();
+                        }
+                        Err(error) => app.status = Some(format!("starting tor: {error}")),
+                    },
+                }
+            }
         },
         KeyCode::Char('?') => app.show_help = true,
         _ => {}
@@ -588,6 +658,75 @@ async fn command(app: &mut App, conn: &mut Conn, cmd: &str, success: &str) -> bo
 mod tests {
     use super::*;
     use fake_tor::FakeTor;
+
+    #[test]
+    fn cli_takes_a_transport_a_country_or_both() {
+        let parse =
+            |line: &[&str]| parse_args(&line.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+
+        assert_eq!(
+            parse(&["--bridges", "obfs4"]),
+            Ok((Some("obfs4".into()), None))
+        );
+        assert_eq!(
+            parse(&["--bridges", "snowflake", "de"]),
+            Ok((Some("snowflake".into()), Some("de".into())))
+        );
+        assert_eq!(parse(&["de"]), Ok((None, Some("de".into()))));
+        assert_eq!(parse(&[]), Ok((None, None)));
+        // A typo must not silently start Tor without bridges in a country
+        // that censors it.
+        assert!(parse(&["--bridges", "obfs5"]).is_err());
+        assert!(parse(&["--bridges"]).is_err());
+        assert!(parse(&["germany"]).is_err());
+    }
+
+    /// A bridge is not in the consensus, so Tor answers `552` for its
+    /// fingerprint. Without a placeholder that failure stopped the loop, and
+    /// every relay behind the bridge stayed unresolved — with bridges on, the
+    /// guard is always a bridge, so the whole path would show as hex.
+    #[tokio::test]
+    async fn an_unknown_bridge_fingerprint_does_not_block_the_later_hops() {
+        let bridge = "D9A82D2F9C2F65A18407B1D2B764F130847F8B5D";
+        let fake = FakeTor::start_with(move |command| {
+            let key = command.strip_prefix("GETINFO ")?;
+            if key == format!("ns/id/{bridge}") {
+                return Some(format!("552 Unrecognized key \"{key}\""));
+            }
+            let nick = match key {
+                "ns/id/BBBB" => "middle",
+                "ns/id/CCCC" => "exitrelay",
+                "ip-to-country/185.220.101.1" => return Some(format!("250-{key}=de\n250 OK")),
+                _ => return None,
+            };
+            Some(format!(
+                "250+{key}=\nr {nick} lpXfw1/+uGEym58asExGOXAgzjE CBxUfIAvOU+C5iqjeK4K24NYVJs 2026-12-10 03:49:23 185.220.101.1 9001 0\n.\n250 OK"
+            ))
+        })
+        .await;
+        let (control, _events) = connect(&fake.addr).await.expect("fake Tor accepts us");
+        let mut conn = Conn::Up(control);
+
+        let mut app = App::default();
+        app.apply(
+            control::parse_event(&format!(
+                "CIRC 1 BUILT ${bridge}~bridgeguard,$BBBB~middle,$CCCC~exitrelay"
+            ))
+            .expect("a real CIRC line"),
+        );
+        fill_relay_cache(&mut app, &mut conn)
+            .await
+            .expect("a 552 is not a lost connection");
+
+        assert_eq!(app.relays[bridge].nick, "bridge");
+        assert_eq!(app.relays[bridge].country, "??");
+        assert_eq!(app.relays["CCCC"].nick, "exitrelay");
+        assert_eq!(app.relays["CCCC"].country, "de");
+        assert!(
+            matches!(conn, Conn::Up(_)),
+            "a 552 must not drop the connection"
+        );
+    }
 
     /// Bootstrap events that fired before our SETEVENTS never arrive, so a
     /// user attaching mid-bootstrap sees progress only if the connect path
