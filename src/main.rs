@@ -351,11 +351,7 @@ async fn handle_key(
     }
     match code {
         KeyCode::Char('q') | KeyCode::Esc => app.quit = true,
-        KeyCode::Char('e') => {
-            app.focus = Focus::Picker;
-            app.picker.query.clear();
-            app.picker.selected = 0;
-        }
+        KeyCode::Char('e') => app.open_picker(),
         KeyCode::Char('n') => {
             if command(app, conn, "SIGNAL NEWNYM", "new circuit requested").await {
                 spawn_verify(app, verify_tx);
@@ -453,17 +449,43 @@ async fn handle_picker_key(
             app.picker.query.push(c);
             app.picker.selected = 0;
         }
+        KeyCode::Tab => {
+            if let Some((code, _)) = matches.get(app.picker.selected)
+                && !app.picker.marked.remove(*code)
+            {
+                app.picker.marked.insert((*code).to_string());
+            }
+        }
         KeyCode::Enter => {
-            let Some((code, name)) = matches.get(app.picker.selected).copied() else {
-                return;
+            // Marks win; with none, the highlighted row is the choice.
+            let chosen: Vec<String> = if app.picker.marked.is_empty() {
+                matches
+                    .get(app.picker.selected)
+                    .map(|(code, _)| (*code).to_string())
+                    .into_iter()
+                    .collect()
+            } else {
+                app.picker.marked.iter().cloned().collect()
             };
+            if chosen.is_empty() {
+                return;
+            }
+            let joined = chosen.join(",");
             // SETCONF alone leaves existing circuits on their old exit.
             // NEWNYM forces new streams onto new circuits.
-            let set = format!("SETCONF ExitNodes={{{code}}}");
-            if command(app, conn, &set, &format!("exit set to {name}")).await
-                && command(app, conn, "SIGNAL NEWNYM", &format!("exit set to {name}")).await
+            let set = format!(
+                "SETCONF ExitNodes={}",
+                chosen
+                    .iter()
+                    .map(|code| format!("{{{code}}}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            );
+            let done = format!("exit set to {joined}");
+            if command(app, conn, &set, &done).await
+                && command(app, conn, "SIGNAL NEWNYM", &done).await
             {
-                app.exit_country = Some(code.to_string());
+                app.exit_country = Some(joined);
                 spawn_verify(app, verify_tx);
             }
             app.focus = Focus::Main;
@@ -523,5 +545,89 @@ mod tests {
         assert_eq!(app.bootstrap_summary, "Loading relay descriptors");
         assert_eq!(app.version_warning.as_deref(), Some("obsolete"));
         assert_eq!(app.status, None, "a good reply must raise no error");
+    }
+
+    /// Drive the picker the way a user does: through the real key handler,
+    /// against a fake control port, starting from a freshly opened picker.
+    async fn picker(fake: &FakeTor, keys: &[KeyCode]) -> App {
+        let (control, _events) = connect(&fake.addr).await.expect("fake Tor accepts us");
+        let mut conn = Conn::Up(control);
+        let (tx, _rx) = mpsc::channel(1);
+        let mut app = App::default();
+        app.open_picker();
+        for key in keys {
+            handle_picker_key(*key, &mut app, &mut conn, &tx).await;
+        }
+        app
+    }
+
+    fn typing(text: &str) -> Vec<KeyCode> {
+        text.chars().map(KeyCode::Char).collect()
+    }
+
+    fn keys(parts: &[&[KeyCode]]) -> Vec<KeyCode> {
+        parts.concat()
+    }
+
+    /// Marking several countries must reach Tor as one ExitNodes list, and
+    /// the marks must outlive retyping the filter — you cannot see Germany
+    /// and the Netherlands at once.
+    #[tokio::test]
+    async fn marked_countries_apply_together() {
+        let fake = FakeTor::start(&[]).await;
+        let app = picker(
+            &fake,
+            &keys(&[
+                &typing("germany"),
+                &[KeyCode::Tab],
+                &[KeyCode::Backspace; 7],
+                &typing("netherlands"),
+                &[KeyCode::Tab, KeyCode::Enter],
+            ]),
+        )
+        .await;
+
+        let log = fake.commands();
+        let set = log
+            .iter()
+            .position(|c| c == "SETCONF ExitNodes={de},{nl}")
+            .expect("both marks apply as one list");
+        let newnym = log
+            .iter()
+            .position(|c| c == "SIGNAL NEWNYM")
+            .expect("existing circuits keep the old exit without NEWNYM");
+        assert!(set < newnym, "SETCONF must land before NEWNYM: {log:?}");
+        assert_eq!(app.exit_country.as_deref(), Some("de,nl"));
+        assert!(app.focus == Focus::Main, "applying closes the picker");
+    }
+
+    /// The one-country path stays: Enter with nothing marked applies the
+    /// highlighted row.
+    #[tokio::test]
+    async fn enter_without_marks_applies_the_highlighted_country() {
+        let fake = FakeTor::start(&[]).await;
+        let app = picker(&fake, &keys(&[&typing("germany"), &[KeyCode::Enter]])).await;
+
+        assert!(
+            fake.commands()
+                .contains(&"SETCONF ExitNodes={de}".to_string()),
+            "{:?}",
+            fake.commands()
+        );
+        assert_eq!(app.exit_country.as_deref(), Some("de"));
+    }
+
+    /// Reopening the picker must show what Tor is already set to, so Tab
+    /// adds to that set instead of replacing it.
+    #[tokio::test]
+    async fn reopening_premarks_the_configured_countries() {
+        let fake = FakeTor::start(&[]).await;
+        let mut app = picker(&fake, &keys(&[&typing("germany"), &[KeyCode::Enter]])).await;
+        app.open_picker();
+
+        assert_eq!(
+            app.picker.marked.iter().cloned().collect::<Vec<_>>(),
+            vec!["de".to_string()]
+        );
     }
 }

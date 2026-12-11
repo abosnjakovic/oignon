@@ -59,15 +59,17 @@ launch is adopted and owned — quit stops it too.
 | Key | Action |
 |-----|--------|
 | `q` / Esc | quit (stops Tor, proxy off) |
-| `e` | choose exit country |
+| `e` | choose exit countries |
+| Tab | in the picker: mark a country |
 | `n` | new circuit (`SIGNAL NEWNYM`) |
 | `p` | toggle the Wi-Fi SOCKS proxy (macOS; on Linux it shows the SOCKS address) |
 | `s` | toggle `StrictNodes` |
 | `t` | start / stop Tor |
 | `?` | help overlay (any key closes) |
 
-In the country picker: type to filter, Up/Down to move, Enter to apply, Esc to
-cancel.
+In the country picker: type to filter, Up/Down to move, Tab to mark a country.
+Enter applies the marks, or the highlighted country when none are marked; Esc
+cancels.
 
 ![choosing a German exit, then re-verifying the IP](docs/vhs/picker.gif)
 
