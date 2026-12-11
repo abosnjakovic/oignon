@@ -493,6 +493,7 @@ mod tests {
             Circuit {
                 status: "BUILT".into(),
                 path: vec![hop("GUARD"), hop("EXIT")],
+                exit_traffic: true,
             },
         );
         app.relays.insert(

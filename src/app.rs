@@ -26,6 +26,8 @@ pub enum Focus {
 pub struct Circuit {
     pub status: String,
     pub path: Vec<crate::control::Hop>,
+    /// User streams can leave through it; see `TorEvent::Circ`.
+    pub exit_traffic: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,11 +99,23 @@ impl App {
                 }
                 self.bw.push_back((read, written));
             }
-            TorEvent::Circ { id, status, path } => {
+            TorEvent::Circ {
+                id,
+                status,
+                path,
+                exit_traffic,
+            } => {
                 if matches!(status.as_str(), "CLOSED" | "FAILED") {
                     self.circuits.remove(&id);
                 } else {
-                    self.circuits.insert(id, Circuit { status, path });
+                    self.circuits.insert(
+                        id,
+                        Circuit {
+                            status,
+                            path,
+                            exit_traffic,
+                        },
+                    );
                 }
             }
             TorEvent::Stream {
@@ -163,16 +177,22 @@ impl App {
     /// The circuit traffic currently uses.
     ///
     /// Prefers the newest stream's circuit — that is where traffic actually
-    /// flows — and falls back to the newest BUILT circuit. `None` when
-    /// neither exists.
+    /// flows — and falls back to the newest BUILT circuit. Only circuits user
+    /// traffic can exit through count: an internal or directory circuit ends
+    /// at an arbitrary relay. `None` when neither exists.
     pub fn current_circuit(&self) -> Option<&Circuit> {
         // Newest first, skipping streams that are unattached (`circ` 0) or
         // point at a circuit we never saw.
         self.streams
             .values()
             .rev()
-            .find_map(|s| self.circuits.get(&s.circ))
-            .or_else(|| self.circuits.values().rev().find(|c| c.status == "BUILT"))
+            .find_map(|s| self.circuits.get(&s.circ).filter(|c| c.exit_traffic))
+            .or_else(|| {
+                self.circuits
+                    .values()
+                    .rev()
+                    .find(|c| c.exit_traffic && c.status == "BUILT")
+            })
     }
 
     /// Fingerprint of the exit relay traffic currently uses.
@@ -368,6 +388,7 @@ mod tests {
             nick: "guard".into(),
         }];
         app.apply(TorEvent::Circ {
+            exit_traffic: true,
             id: 5,
             status: "BUILT".into(),
             path: path.clone(),
@@ -376,6 +397,7 @@ mod tests {
         assert_eq!(app.circuits[&5].path, path);
 
         app.apply(TorEvent::Circ {
+            exit_traffic: true,
             id: 5,
             status: "CLOSED".into(),
             path,
@@ -411,6 +433,7 @@ mod tests {
     fn unknown_fingerprints_are_reported_once() {
         let mut app = App::default();
         app.apply(TorEvent::Circ {
+            exit_traffic: true,
             id: 5,
             status: "BUILT".into(),
             path: vec![
@@ -446,6 +469,7 @@ mod tests {
     fn current_exit_prefers_stream_circuit_over_newer_idle_circuit() {
         let mut app = App::default();
         app.apply(TorEvent::Circ {
+            exit_traffic: true,
             id: 1,
             status: "BUILT".into(),
             path: vec![
@@ -460,6 +484,7 @@ mod tests {
             ],
         });
         app.apply(TorEvent::Circ {
+            exit_traffic: true,
             id: 2,
             status: "BUILT".into(),
             path: vec![
@@ -482,10 +507,30 @@ mod tests {
         assert_eq!(app.current_exit(), Some("EXIT1"));
     }
 
+    /// The header named an internal circuit's last hop (a French relay) as
+    /// the exit while traffic left through Germany: neither a newer internal
+    /// circuit nor a directory stream on one may move the exit. Conflux legs
+    /// arrive as CONFLUX_UNLINKED and still carry user streams.
+    #[test]
+    fn current_exit_ignores_circuits_user_traffic_cannot_leave_through() {
+        let mut app = App::default();
+        let mut feed =
+            |line: &str| app.apply(crate::control::parse_event(line).expect("a real event line"));
+        feed("CIRC 1 BUILT $GUARD~g,$MID~m,$EXIT~e PURPOSE=CONFLUX_UNLINKED");
+        feed("STREAM 9 SUCCEEDED 1 example.com:443");
+        feed(
+            "CIRC 2 BUILT $GUARD~g,$MID~m,$INTERNAL~i BUILD_FLAGS=IS_INTERNAL,NEED_CAPACITY PURPOSE=GENERAL",
+        );
+        feed("CIRC 3 BUILT $GUARD~g BUILD_FLAGS=ONEHOP_TUNNEL PURPOSE=GENERAL");
+        feed("STREAM 10 SUCCEEDED 2 dir:0");
+        assert_eq!(app.current_exit(), Some("EXIT"));
+    }
+
     #[test]
     fn current_exit_falls_back_to_newest_built_circuit_without_streams() {
         let mut app = App::default();
         app.apply(TorEvent::Circ {
+            exit_traffic: true,
             id: 1,
             status: "BUILT".into(),
             path: vec![Hop {
@@ -494,6 +539,7 @@ mod tests {
             }],
         });
         app.apply(TorEvent::Circ {
+            exit_traffic: true,
             id: 2,
             status: "BUILT".into(),
             path: vec![Hop {
@@ -503,6 +549,7 @@ mod tests {
         });
         // EXTENDED circuits are not usable exits yet.
         app.apply(TorEvent::Circ {
+            exit_traffic: true,
             id: 3,
             status: "EXTENDED".into(),
             path: vec![Hop {
@@ -524,6 +571,7 @@ mod tests {
     fn current_exit_skips_unattached_streams() {
         let mut app = App::default();
         app.apply(TorEvent::Circ {
+            exit_traffic: true,
             id: 1,
             status: "BUILT".into(),
             path: vec![Hop {
@@ -532,6 +580,7 @@ mod tests {
             }],
         });
         app.apply(TorEvent::Circ {
+            exit_traffic: true,
             id: 2,
             status: "BUILT".into(),
             path: vec![Hop {
@@ -560,6 +609,7 @@ mod tests {
     fn current_exit_with_unknown_stream_circuit_falls_back_to_built() {
         let mut app = App::default();
         app.apply(TorEvent::Circ {
+            exit_traffic: true,
             id: 2,
             status: "BUILT".into(),
             path: vec![Hop {
@@ -583,6 +633,7 @@ mod tests {
     fn reconnect_clears_circuits_and_streams_but_keeps_relays() {
         let mut app = App::default();
         app.apply(TorEvent::Circ {
+            exit_traffic: true,
             id: 5,
             status: "BUILT".into(),
             path: vec![Hop {
