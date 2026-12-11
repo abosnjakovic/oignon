@@ -68,8 +68,8 @@ launch is adopted and owned — quit stops it too.
 | `?` | help overlay (any key closes) |
 
 In the country picker: type to filter, Up/Down to move, Tab to mark a country.
-Enter applies the marks, or the highlighted country when none are marked; Esc
-cancels.
+Each row shows how many running exits that country has. Enter applies the
+marks, or the highlighted country when none are marked; Esc cancels.
 
 ![choosing a German exit, then re-verifying the IP](docs/vhs/picker.gif)
 
@@ -81,8 +81,12 @@ The header's `exit:` is the relay your traffic actually leaves through,
 derived from live circuit and stream events; `want:` is what you asked for;
 `ip:` is the exit IP verified through Tor itself via check.torproject.org.
 
-By default `StrictNodes` is off: if the chosen country has no usable exit, Tor
-silently falls back to another. Press `s` to fail instead of falling back.
+`ExitNodes` is a hard filter: Tor never falls back to another country. A
+country with no running exit gets no exit circuits at all, and traffic stops
+rather than leaving somewhere else. So the picker counts the exits in each
+country, dims the empty ones and refuses to apply them — the counts come
+from a consensus snapshot taken at connect and refreshed hourly. They are
+approximate, because exit policies vary by port.
 
 ## Documentation
 

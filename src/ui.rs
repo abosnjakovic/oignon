@@ -117,6 +117,11 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
         spans.push(Span::raw("  ip: "));
         spans.push(Span::styled(ip.clone(), Style::default().fg(Color::Green)));
     }
+    // Silent until the snapshot lands: unknown counts are not zero counts.
+    if let Some(warning) = app.no_exit_warning() {
+        spans.push(Span::raw("  │  "));
+        spans.push(Span::styled(warning, Style::default().fg(Color::Yellow)));
+    }
     if let Some(status) = &app.version_warning {
         spans.push(Span::raw("  │  "));
         spans.push(Span::styled(
@@ -276,8 +281,12 @@ fn render_picker(frame: &mut Frame, area: Rect, app: &App) {
         .iter()
         .enumerate()
         .map(|(i, (code, name))| {
+            // A country with no running exit is unpickable, so it reads dim.
+            let exits = app.exit_total(&[code]);
             let style = if i == app.picker.selected {
                 Style::default().fg(Color::Black).bg(Color::Cyan)
+            } else if exits == Some(0) {
+                Style::default().fg(Color::DarkGray)
             } else {
                 Style::default()
             };
@@ -286,7 +295,11 @@ fn render_picker(frame: &mut Frame, area: Rect, app: &App) {
             } else {
                 ' '
             };
-            ListItem::new(format!("[{mark}] {code}  {name}")).style(style)
+            let count = match exits {
+                Some(n) => n.to_string(),
+                None => String::new(),
+            };
+            ListItem::new(format!("[{mark}] {code}  {name:<18}{count}")).style(style)
         })
         .collect();
 

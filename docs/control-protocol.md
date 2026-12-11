@@ -37,6 +37,8 @@ fourth byte falls inside a multi-byte character is dropped, not panicked on.
    keyword). The version word is Tor's own verdict: `old`, `unrecommended`
    and `obsolete` put a yellow `tor <word>` in the header, while `new`,
    `recommended`, `experimental` and `unknown` do not.
+8. A consensus snapshot on a second connection (see below), which fills the
+   relay cache and the picker's exit counts.
 
 The cookie path is read from Tor rather than assumed: guessing
 `~/.tor/control_auth_cookie` works until the day `DataDirectory` is set. One
@@ -59,15 +61,26 @@ picks a circuit, and the exit derivation skips them.
 
 ## Relay geo data
 
-`CIRC` gives fingerprints, not locations. For each unseen fingerprint:
+On every connect, and hourly after that, oignon takes a consensus snapshot on
+its own control connection — `ns/all` runs to megabytes, so it never shares
+the render loop:
+
+1. `GETINFO ns/all` → an `r` line per relay (nickname, identity, address),
+   each followed by an `s` line of flags. The identity is unpadded base64,
+   decoded to the uppercase hex that CIRC events use.
+2. `GETINFO ip-to-country/<ip> …`, 500 keys per command, because thousands of
+   relays cannot be thousands of round trips. Tor's control line limit is
+   unmeasured; 500 keys is roughly 13 kB.
+3. Relays flagged `Exit` and not `BadExit` are counted per country. The
+   picker shows those counts, and a country with none is dim and unpickable.
+
+The snapshot fills the relay cache, keyed by fingerprint. Relays that join
+the consensus after it still resolve one at a time, as circuits use them:
 
 1. `GETINFO ns/id/<fp>` → the `r` line carries nickname and IP
 2. `GETINFO ip-to-country/<ip>` → two-letter country code from Tor's GeoIP
    database (see [configuration.md](configuration.md) — without the GeoIP
    files this answers `551` and oignon shows `??`)
-
-Results are cached by fingerprint. The same guard appears in every circuit,
-so the cache settles quickly.
 
 ## Changing exit country
 
@@ -81,14 +94,18 @@ they keep their old exit until they expire. `SIGNAL NEWNYM` forces new
 streams onto new circuits. Omitting it produces the classic "I changed
 country and my IP didn't change" bug.
 
-`StrictNodes` defaults to `0`: if the requested country has no usable exit,
-Tor silently falls back to another country. The `s` key sets `StrictNodes 1`
-for users who would rather fail than exit through an unintended country.
+`ExitNodes` is a hard filter: if the chosen set has no running exit, Tor
+builds no exit circuit at all and traffic through the proxy fails. It never
+falls back to another country. (`StrictNodes` covers `ExcludeNodes`, not
+this.) So the picker refuses a set the snapshot counts zero exits in, and the
+header warns `no exits for <cc>` for a configured set with none — including
+the `oi <cc>` given at launch.
 
-The country picker ships a static ISO 3166-1 alpha-2 list with no per-country
-exit counts — the control protocol cannot answer "how many exits are in
-Germany", and geo-locating the whole consensus (or calling onionoo) is not
-worth it. Tor's fallback covers empty countries.
+When `ip-to-country` answers `551`, Tor has no GeoIP database and matches no
+country code at all, so every country is refused with that reason.
+
+Counts are approximate: exit policies vary by port, so a country's exits may
+still reject the port you want.
 
 ## Failure semantics
 

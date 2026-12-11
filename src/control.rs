@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -397,6 +398,166 @@ pub struct Relay {
     pub country: String,
 }
 
+/// One relay from a `GETINFO ns/all` consensus dump.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NsRelay {
+    pub fp: String,
+    pub nick: String,
+    pub ip: String,
+    /// Flagged `Exit` and not `BadExit`, so Tor may leave through it.
+    pub exit: bool,
+}
+
+/// A consensus-wide view: every relay's identity, and the exits per country.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snapshot {
+    /// Relay cache entries, keyed by uppercase hex fingerprint.
+    pub relays: HashMap<String, Relay>,
+    /// Running exits, minus `BadExit`, per country code.
+    pub exit_counts: BTreeMap<String, usize>,
+    pub exits: usize,
+    /// Tor answered `ip-to-country` with `551`: it has no GeoIP database, so
+    /// no country code matches any relay at all.
+    pub no_geoip: bool,
+    pub took: Duration,
+}
+
+/// Keys per batched `GETINFO`. Tor's control line limit is unmeasured.
+const IP_BATCH: usize = 500;
+
+/// Take a consensus-wide snapshot on its own control connection.
+///
+/// Kept off the render loop: `ns/all` is megabytes and the country lookups
+/// run to thousands of keys.
+pub async fn snapshot(addr: &str) -> Result<Snapshot> {
+    let started = std::time::Instant::now();
+    // `_events` must live to the end: `reader_task` stops once its event
+    // receiver drops, and the replies would stop with it.
+    let (mut control, _events) = connect(addr).await?;
+
+    let reply = control.cmd("GETINFO ns/all").await?;
+    let body = reply
+        .lines
+        .first()
+        .and_then(|l| l.split_once('='))
+        .map(|(_, v)| v)
+        .context("empty ns/all reply")?;
+    let relays = parse_ns_all(body);
+
+    // Relays share addresses, and a repeated key would only waste line budget.
+    let mut addresses: Vec<&str> = relays.iter().map(|r| r.ip.as_str()).collect();
+    addresses.sort_unstable();
+    addresses.dedup();
+
+    let mut countries: HashMap<String, String> = HashMap::with_capacity(addresses.len());
+    let mut no_geoip = false;
+    for batch in addresses.chunks(IP_BATCH) {
+        let mut command = String::from("GETINFO");
+        for ip in batch {
+            command.push_str(" ip-to-country/");
+            command.push_str(ip);
+        }
+        match control.cmd(&command).await {
+            Ok(reply) => {
+                for line in &reply.lines {
+                    if let Some((key, cc)) = line.split_once('=')
+                        && let Some(ip) = key.strip_prefix("ip-to-country/")
+                    {
+                        countries.insert(ip.to_string(), cc.to_string());
+                    }
+                }
+            }
+            // No GeoIP database: every later batch would fail the same way,
+            // and no country code would match a relay either.
+            Err(error) if error.to_string().starts_with("551") => {
+                no_geoip = true;
+                break;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+
+    let mut exit_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut exits = 0;
+    let mut cache = HashMap::with_capacity(relays.len());
+    for relay in relays {
+        let country = countries
+            .get(&relay.ip)
+            .cloned()
+            .unwrap_or_else(|| "??".to_string());
+        if relay.exit {
+            exits += 1;
+            *exit_counts.entry(country.clone()).or_insert(0) += 1;
+        }
+        cache.insert(
+            relay.fp,
+            Relay {
+                nick: relay.nick,
+                ip: relay.ip,
+                country,
+            },
+        );
+    }
+
+    Ok(Snapshot {
+        relays: cache,
+        exit_counts,
+        exits,
+        no_geoip,
+        took: started.elapsed(),
+    })
+}
+
+/// Parse a `GETINFO ns/all` body: one `r` line per relay, each followed by an
+/// `s` line of flags.
+///
+/// `r <nick> <identity> <digest> <date> <time> <ip> <orport> <dirport>`.
+pub fn parse_ns_all(body: &str) -> Vec<NsRelay> {
+    let mut out: Vec<NsRelay> = Vec::new();
+    for line in body.lines() {
+        if let Some(rest) = line.strip_prefix("r ") {
+            let fields: Vec<&str> = rest.split(' ').collect();
+            let (Some(nick), Some(identity), Some(ip)) =
+                (fields.first(), fields.get(1), fields.get(5))
+            else {
+                continue;
+            };
+            let Some(fp) = fp_to_hex(identity) else {
+                continue;
+            };
+            out.push(NsRelay {
+                fp,
+                nick: (*nick).to_string(),
+                ip: (*ip).to_string(),
+                exit: false,
+            });
+        } else if let Some(flags) = line.strip_prefix("s ")
+            && let Some(relay) = out.last_mut()
+        {
+            relay.exit =
+                flags.split(' ').any(|f| f == "Exit") && !flags.split(' ').any(|f| f == "BadExit");
+        }
+    }
+    out
+}
+
+/// Decode a consensus identity — unpadded base64 — into the uppercase hex
+/// that CIRC events carry, so the two name the same relay.
+pub fn fp_to_hex(identity: &str) -> Option<String> {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bytes = Vec::with_capacity(20);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in identity.bytes() {
+        acc = (acc << 6) | ALPHABET.iter().position(|a| *a == c)? as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push((acc >> bits) as u8);
+        }
+    }
+    (!bytes.is_empty()).then(|| hex::encode_upper(bytes))
+}
+
 /// Owns the read half. Splits events from replies until the socket dies.
 async fn reader_task(
     read: tokio::net::tcp::OwnedReadHalf,
@@ -769,5 +930,103 @@ mod tests {
         assert_eq!(status("new"), None);
         assert_eq!(status("experimental"), None);
         assert_eq!(status("unknown"), None);
+    }
+
+    /// A `BadExit` relay carries the `Exit` flag but Tor will not exit
+    /// through it, so counting it would promise exits a country lacks.
+    #[test]
+    fn ns_all_counts_only_usable_exits() {
+        let body = concat!(
+            "r goodexit AAoQ1DAR6kkoo19hBAX5K0QztNw CBxUfIAvOU+C5iqjeK4K24NYVJs 2026-12-10 03:49:23 185.220.101.1 9001 0\n",
+            "s Exit Fast Running Stable Valid\n",
+            "w Bandwidth=56000\n",
+            "p accept 1-65535\n",
+            "r badexit TykSJXSBkUPyGyn+5rxBuzIbWBk CBxUfIAvOU+C5iqjeK4K24NYVJs 2026-12-10 03:49:23 185.220.101.2 9001 0\n",
+            "s BadExit Exit Fast Running Stable Valid\n",
+            "r middleonly 9YLZH8tqrNMnJRKKI1HeQQOJSZk CBxUfIAvOU+C5iqjeK4K24NYVJs 2026-12-10 03:49:23 185.220.101.3 9001 0\n",
+            "s Fast Guard Running Stable Valid\n",
+        );
+
+        let relays = parse_ns_all(body);
+
+        assert_eq!(relays.len(), 3);
+        assert_eq!(relays[0].nick, "goodexit");
+        assert_eq!(relays[0].ip, "185.220.101.1");
+        assert!(relays[0].exit);
+        assert!(!relays[1].exit, "BadExit cannot carry exit traffic");
+        assert!(!relays[2].exit);
+    }
+
+    /// The consensus names a relay in base64 and CIRC events in hex. Get the
+    /// decoding wrong and every circuit hop stays unresolved.
+    #[test]
+    fn consensus_identity_decodes_to_the_circuit_fingerprint() {
+        assert_eq!(
+            fp_to_hex("lpXfw1/+uGEym58asExGOXAgzjE").as_deref(),
+            Some("9695DFC35FFEB861329B9F1AB04C46397020CE31"),
+        );
+        assert_eq!(fp_to_hex("not base64!"), None);
+    }
+
+    /// Thousands of relays must not become thousands of round trips, and each
+    /// country's count must follow its own relays' addresses.
+    #[tokio::test]
+    async fn snapshot_batches_country_lookups_and_counts_per_country() {
+        const RELAYS: usize = 501;
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        // Every relay is an exit, so the counts must add up to all of them.
+        let mut body = String::new();
+        for i in 0..RELAYS {
+            // Distinct per relay: the cache is keyed by fingerprint.
+            let identity: String = (0..27)
+                .map(|k| match k {
+                    0 => ALPHABET[i % 64],
+                    1 => ALPHABET[(i / 64) % 64],
+                    _ => ALPHABET[k % 64],
+                } as char)
+                .collect();
+            body.push_str(&format!(
+                "r relay{i} {identity} CBxUfIAvOU+C5iqjeK4K24NYVJs 2026-12-10 03:49:23 10.{}.{}.1 9001 0\ns Exit Fast Running Stable Valid\n",
+                i / 256,
+                i % 256
+            ));
+        }
+        let germany = |ip: &str| ip.split('.').nth(1) == Some("0");
+
+        let fake = crate::fake_tor::FakeTor::start_with(move |cmd| {
+            if cmd == "GETINFO ns/all" {
+                return Some(format!("250+ns/all=\n{}\n.\n250 OK", body.trim_end()));
+            }
+            let args = cmd.strip_prefix("GETINFO ")?;
+            if !args.starts_with("ip-to-country/") {
+                return None;
+            }
+            let mut reply = String::new();
+            for key in args.split(' ') {
+                let ip = key.trim_start_matches("ip-to-country/");
+                reply.push_str(&format!(
+                    "250-{key}={}\n",
+                    if germany(ip) { "de" } else { "nl" }
+                ));
+            }
+            Some(reply + "250 OK")
+        })
+        .await;
+
+        let snapshot = snapshot(&fake.addr).await.expect("fake Tor answers");
+
+        let batches: Vec<String> = fake
+            .commands()
+            .into_iter()
+            .filter(|c| c.contains("ip-to-country/"))
+            .collect();
+        assert_eq!(batches.len(), 2, "501 addresses must cost two round trips");
+        assert_eq!(batches[0].split(' ').count() - 1, IP_BATCH);
+        assert_eq!(snapshot.relays.len(), RELAYS);
+        assert_eq!(snapshot.exits, RELAYS);
+        assert!(!snapshot.no_geoip);
+        let de = (0..RELAYS).filter(|i| i / 256 == 0).count();
+        assert_eq!(snapshot.exit_counts.get("de").copied(), Some(de));
+        assert_eq!(snapshot.exit_counts.get("nl").copied(), Some(RELAYS - de));
     }
 }
