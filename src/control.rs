@@ -98,23 +98,18 @@ pub fn parse_cookie_file(lines: &[String]) -> Option<PathBuf> {
     None
 }
 
-/// Parse `GETCONF ExitNodes StrictNodes` lines into the configured exit
-/// country and strictness.
+/// Parse a `GETCONF ExitNodes` reply into the configured exit countries.
 ///
 /// A set value comes back as `ExitNodes={de}` (braces per entry, commas
 /// between); an unset key comes back bare, without `=`.
-pub fn parse_exit_conf(lines: &[String]) -> (Option<String>, bool) {
-    let mut country = None;
-    let mut strict = false;
-    for line in lines {
-        if let Some(v) = line.strip_prefix("ExitNodes=") {
-            let v: String = v.chars().filter(|c| !matches!(c, '{' | '}')).collect();
-            country = (!v.is_empty()).then_some(v);
-        } else if let Some(v) = line.strip_prefix("StrictNodes=") {
-            strict = v == "1";
-        }
-    }
-    (country, strict)
+pub fn parse_exit_conf(lines: &[String]) -> Option<String> {
+    let v: String = lines
+        .iter()
+        .find_map(|l| l.strip_prefix("ExitNodes="))?
+        .chars()
+        .filter(|c| !matches!(c, '{' | '}'))
+        .collect();
+    (!v.is_empty()).then_some(v)
 }
 
 /// One relay in a circuit path.
@@ -740,23 +735,23 @@ mod tests {
     }
 
     #[test]
-    fn exit_conf_with_country_and_strict() {
-        let lines = vec!["ExitNodes={de}".to_string(), "StrictNodes=1".to_string()];
-        assert_eq!(parse_exit_conf(&lines), (Some("de".into()), true));
+    fn exit_conf_with_country() {
+        let lines = vec!["ExitNodes={de}".to_string()];
+        assert_eq!(parse_exit_conf(&lines), Some("de".into()));
     }
 
-    /// Unset keys come back bare, without `=` — that is "no exit configured",
-    /// not an empty country.
+    /// An unset key comes back bare, without `=` — that is "no exit
+    /// configured", not an empty country.
     #[test]
-    fn exit_conf_unset_keys_are_none_and_false() {
-        let lines = vec!["ExitNodes".to_string(), "StrictNodes=0".to_string()];
-        assert_eq!(parse_exit_conf(&lines), (None, false));
+    fn exit_conf_unset_key_is_none() {
+        let lines = vec!["ExitNodes".to_string()];
+        assert_eq!(parse_exit_conf(&lines), None);
     }
 
     #[test]
     fn exit_conf_multiple_countries_join_with_comma() {
         let lines = vec!["ExitNodes={de},{ch}".to_string()];
-        assert_eq!(parse_exit_conf(&lines), (Some("de,ch".into()), false));
+        assert_eq!(parse_exit_conf(&lines), Some("de,ch".into()));
     }
 
     #[test]

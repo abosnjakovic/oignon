@@ -87,7 +87,6 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
         None => "none".into(),
     };
     let want = app.exit_country.as_deref().unwrap_or("any");
-    let strict = if app.strict { " strict" } else { "" };
 
     let mut spans = vec![
         Span::styled(tor_text, tor_style),
@@ -112,7 +111,6 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
             want.to_string(),
             Style::default().add_modifier(Modifier::BOLD),
         ),
-        Span::styled(strict, Style::default().fg(Color::Yellow)),
     ];
     if app.verifying {
         spans.push(Span::raw("  ip: "));
@@ -336,7 +334,7 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
     let text = match &app.status {
         Some(message) => Span::styled(message.clone(), Style::default().fg(Color::Yellow)),
         None => Span::styled(
-            "q quit  e exit country  n new circuit  r rotate  m map  p toggle proxy  s strict  t tor  ? help",
+            "q quit  e exit country  n new circuit  r rotate  m map  p toggle proxy  t tor  ? help",
             Style::default().fg(Color::DarkGray),
         ),
     };
@@ -431,7 +429,6 @@ const HELP: &[(&str, &str)] = &[
             "no system proxy — apps use socks5h://127.0.0.1:9050"
         },
     ),
-    ("s", "toggle StrictNodes"),
     ("t", "start / stop Tor"),
     ("?", "this help"),
 ];

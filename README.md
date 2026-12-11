@@ -66,7 +66,6 @@ launch is adopted and owned — quit stops it too.
 | `r` | auto-rotate the circuit: off / 1m / 5m / 10m |
 | `m` | show the circuit on a world map |
 | `p` | toggle the Wi-Fi SOCKS proxy (macOS; on Linux it shows the SOCKS address) |
-| `s` | toggle `StrictNodes` |
 | `t` | start / stop Tor |
 | `?` | help overlay (any key closes) |
 
