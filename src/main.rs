@@ -239,6 +239,9 @@ async fn run(
                                     spawn_verify(&mut app, &verify_tx);
                                     spawn_snapshot(&snapshot_tx);
                                     snapshot_at = Instant::now() + SNAPSHOT_EVERY;
+                                    // A reconnect builds circuits from scratch,
+                                    // so the countdown starts again here too.
+                                    app.rotate_restart(Instant::now());
                                     conn = Conn::Up(control);
                                     events = new_events;
                                     // Seeded circuits arrive with no CIRC event to
@@ -259,6 +262,14 @@ async fn run(
                 if matches!(conn, Conn::Up(_)) && Instant::now() >= snapshot_at {
                     spawn_snapshot(&snapshot_tx);
                     snapshot_at = Instant::now() + SNAPSHOT_EVERY;
+                }
+                // Rotation is checked only while up: a NEWNYM has nowhere to go
+                // while the control connection is down.
+                if matches!(conn, Conn::Up(_))
+                    && app.rotate_due(Instant::now())
+                    && command(&mut app, &mut conn, "SIGNAL NEWNYM", "rotated the circuit").await
+                {
+                    spawn_verify(&mut app, &verify_tx);
                 }
             }
         }
@@ -390,7 +401,17 @@ async fn handle_key(
         KeyCode::Char('n') => {
             if command(app, conn, "SIGNAL NEWNYM", "new circuit requested").await {
                 spawn_verify(app, verify_tx);
+                // The user has the fresh circuit rotation would have given
+                // them, so the timer starts over rather than firing seconds on.
+                app.rotate_restart(Instant::now());
             }
+        }
+        KeyCode::Char('r') => {
+            app.cycle_rotate(Instant::now());
+            app.status = Some(match app.rotate_every {
+                Some(every) => format!("auto-rotate every {} min", every.as_secs() / 60),
+                None => "auto-rotate off".into(),
+            });
         }
         KeyCode::Char('s') => {
             let strict = !app.strict;
@@ -529,6 +550,7 @@ async fn handle_picker_key(
             {
                 app.exit_country = Some(joined);
                 spawn_verify(app, verify_tx);
+                app.rotate_restart(Instant::now());
             }
             app.focus = Focus::Main;
         }
