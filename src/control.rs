@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -97,23 +98,18 @@ pub fn parse_cookie_file(lines: &[String]) -> Option<PathBuf> {
     None
 }
 
-/// Parse `GETCONF ExitNodes StrictNodes` lines into the configured exit
-/// country and strictness.
+/// Parse a `GETCONF ExitNodes` reply into the configured exit countries.
 ///
 /// A set value comes back as `ExitNodes={de}` (braces per entry, commas
 /// between); an unset key comes back bare, without `=`.
-pub fn parse_exit_conf(lines: &[String]) -> (Option<String>, bool) {
-    let mut country = None;
-    let mut strict = false;
-    for line in lines {
-        if let Some(v) = line.strip_prefix("ExitNodes=") {
-            let v: String = v.chars().filter(|c| !matches!(c, '{' | '}')).collect();
-            country = (!v.is_empty()).then_some(v);
-        } else if let Some(v) = line.strip_prefix("StrictNodes=") {
-            strict = v == "1";
-        }
-    }
-    (country, strict)
+pub fn parse_exit_conf(lines: &[String]) -> Option<String> {
+    let v: String = lines
+        .iter()
+        .find_map(|l| l.strip_prefix("ExitNodes="))?
+        .chars()
+        .filter(|c| !matches!(c, '{' | '}'))
+        .collect();
+    (!v.is_empty()).then_some(v)
 }
 
 /// One relay in a circuit path.
@@ -134,12 +130,23 @@ pub enum TorEvent {
         id: u32,
         status: String,
         path: Vec<Hop>,
+        /// Whether user streams can leave through this circuit: `PURPOSE`
+        /// GENERAL or any CONFLUX_*, and not built `IS_INTERNAL` or as a
+        /// `ONEHOP_TUNNEL`. Internal, directory and timeout-measurement
+        /// circuits end at relays no user traffic exits through.
+        exit_traffic: bool,
     },
     Stream {
         id: u32,
         status: String,
         circ: u32,
         target: String,
+    },
+    /// Tor's bootstrap progress, from a `STATUS_CLIENT` notice or from
+    /// `GETINFO status/bootstrap-phase`.
+    Bootstrap {
+        progress: u8,
+        summary: String,
     },
 }
 
@@ -156,11 +163,30 @@ pub fn parse_event(line: &str) -> Option<TorEvent> {
             let status = it.next()?.to_string();
             // The path is optional: LAUNCHED has none, and the next token is
             // then a `KEY=VALUE` argument. A path token always starts with '$'.
-            let path = match it.next() {
-                Some(tok) if tok.starts_with('$') => parse_path(tok),
-                _ => Vec::new(),
+            let rest: Vec<&str> = it.collect();
+            let (path, args) = match rest.split_first() {
+                Some((tok, args)) if tok.starts_with('$') => (parse_path(tok), args),
+                _ => (Vec::new(), rest.as_slice()),
             };
-            Some(TorEvent::Circ { id, status, path })
+            let internal = args
+                .iter()
+                .filter_map(|a| a.strip_prefix("BUILD_FLAGS="))
+                .flat_map(|flags| flags.split(','))
+                .any(|flag| matches!(flag, "IS_INTERNAL" | "ONEHOP_TUNNEL"));
+            // No PURPOSE means a Tor too old to say; keep treating it as general.
+            // Conflux legs are built CONFLUX_UNLINKED and only become LINKED
+            // through a CIRC_MINOR event we don't subscribe to, so accept both.
+            let exit_traffic = !internal
+                && args
+                    .iter()
+                    .find_map(|a| a.strip_prefix("PURPOSE="))
+                    .is_none_or(|p| p == "GENERAL" || p.starts_with("CONFLUX_"));
+            Some(TorEvent::Circ {
+                id,
+                status,
+                path,
+                exit_traffic,
+            })
         }
         "STREAM" => Some(TorEvent::Stream {
             id: it.next()?.parse().ok()?,
@@ -168,6 +194,18 @@ pub fn parse_event(line: &str) -> Option<TorEvent> {
             circ: it.next()?.parse().ok()?,
             target: it.next()?.to_string(),
         }),
+        // `STATUS_CLIENT <severity> <action> [args]`. Only BOOTSTRAP is
+        // rendered; CIRCUIT_ESTABLISHED and friends are noise here.
+        "STATUS_CLIENT" => {
+            let args = line
+                .split_once(' ')
+                .and_then(|(_, rest)| rest.split_once(' '))
+                .and_then(|(_severity, rest)| rest.strip_prefix("BOOTSTRAP "))?;
+            Some(TorEvent::Bootstrap {
+                progress: arg(args, "PROGRESS=")?.parse().ok()?,
+                summary: arg(args, "SUMMARY=").unwrap_or_default().to_string(),
+            })
+        }
         _ => None,
     }
 }
@@ -184,6 +222,47 @@ pub fn parse_circuit_status(lines: &[String]) -> Vec<TorEvent> {
             parse_event(&format!("CIRC {line}"))
         })
         .collect()
+}
+
+/// Seed bootstrap progress from `GETINFO status/bootstrap-phase`, whose
+/// value is a `STATUS_CLIENT` payload minus the keyword. Events that fired
+/// before our subscription are gone, so attaching mid-bootstrap needs this.
+pub fn parse_bootstrap_phase(lines: &[String]) -> Option<TorEvent> {
+    value_of(lines, "status/bootstrap-phase=")
+        .and_then(|rest| parse_event(&format!("STATUS_CLIENT {rest}")))
+}
+
+/// The `GETINFO status/version/current` word, when it means the running Tor
+/// is behind the recommended list. `new` and `experimental` are ahead of it,
+/// and `unknown` means Tor has no consensus to judge against.
+pub fn parse_version_warning(lines: &[String]) -> Option<String> {
+    let status = value_of(lines, "status/version/current=")?;
+    matches!(status, "old" | "unrecommended" | "obsolete").then(|| status.to_string())
+}
+
+/// First `key=value` line of a reply body, which the framer may have folded
+/// into one string with embedded newlines.
+fn value_of<'a>(lines: &'a [String], key: &str) -> Option<&'a str> {
+    lines
+        .iter()
+        .flat_map(|l| l.lines())
+        .find_map(|l| l.strip_prefix(key))
+}
+
+/// Value of `KEY=` in an event's argument list. Tor quotes values holding
+/// spaces, as `SUMMARY` always does.
+// ponytail: a `\"` inside a quoted value would truncate it; Tor's bootstrap
+// summaries carry no quotes. Reuse `parse_cookie_file`'s unescaping if one does.
+fn arg<'a>(args: &'a str, key: &str) -> Option<&'a str> {
+    let at = args
+        .match_indices(key)
+        .find(|(i, _)| *i == 0 || args.as_bytes()[i - 1] == b' ')?
+        .0;
+    let value = &args[at + key.len()..];
+    Some(match value.strip_prefix('"') {
+        Some(quoted) => &quoted[..quoted.find('"').unwrap_or(quoted.len())],
+        None => value.split(' ').next().unwrap_or(value),
+    })
 }
 
 fn parse_path(tok: &str) -> Vec<Hop> {
@@ -212,7 +291,7 @@ pub struct Control {
     dead: bool,
 }
 
-/// Connect, authenticate via the cookie file, and subscribe to BW/CIRC/STREAM.
+/// Connect, authenticate via the cookie file, and subscribe to the events.
 pub async fn connect(addr: &str) -> Result<(Control, mpsc::Receiver<TorEvent>)> {
     let stream = TcpStream::connect(addr)
         .await
@@ -252,7 +331,9 @@ async fn handshake(control: &mut Control) -> Result<()> {
         .cmd(&format!("AUTHENTICATE {}", hex::encode(cookie)))
         .await
         .context("authenticating to the control port")?;
-    control.cmd("SETEVENTS BW CIRC STREAM").await?;
+    control
+        .cmd("SETEVENTS BW CIRC STREAM STATUS_CLIENT")
+        .await?;
     Ok(())
 }
 
@@ -334,6 +415,166 @@ pub struct Relay {
     pub nick: String,
     pub ip: String,
     pub country: String,
+}
+
+/// One relay from a `GETINFO ns/all` consensus dump.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NsRelay {
+    pub fp: String,
+    pub nick: String,
+    pub ip: String,
+    /// Flagged `Exit` and not `BadExit`, so Tor may leave through it.
+    pub exit: bool,
+}
+
+/// A consensus-wide view: every relay's identity, and the exits per country.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snapshot {
+    /// Relay cache entries, keyed by uppercase hex fingerprint.
+    pub relays: HashMap<String, Relay>,
+    /// Running exits, minus `BadExit`, per country code.
+    pub exit_counts: BTreeMap<String, usize>,
+    pub exits: usize,
+    /// Tor answered `ip-to-country` with `551`: it has no GeoIP database, so
+    /// no country code matches any relay at all.
+    pub no_geoip: bool,
+    pub took: Duration,
+}
+
+/// Keys per batched `GETINFO`. Tor's control line limit is unmeasured.
+const IP_BATCH: usize = 500;
+
+/// Take a consensus-wide snapshot on its own control connection.
+///
+/// Kept off the render loop: `ns/all` is megabytes and the country lookups
+/// run to thousands of keys.
+pub async fn snapshot(addr: &str) -> Result<Snapshot> {
+    let started = std::time::Instant::now();
+    // `_events` must live to the end: `reader_task` stops once its event
+    // receiver drops, and the replies would stop with it.
+    let (mut control, _events) = connect(addr).await?;
+
+    let reply = control.cmd("GETINFO ns/all").await?;
+    let body = reply
+        .lines
+        .first()
+        .and_then(|l| l.split_once('='))
+        .map(|(_, v)| v)
+        .context("empty ns/all reply")?;
+    let relays = parse_ns_all(body);
+
+    // Relays share addresses, and a repeated key would only waste line budget.
+    let mut addresses: Vec<&str> = relays.iter().map(|r| r.ip.as_str()).collect();
+    addresses.sort_unstable();
+    addresses.dedup();
+
+    let mut countries: HashMap<String, String> = HashMap::with_capacity(addresses.len());
+    let mut no_geoip = false;
+    for batch in addresses.chunks(IP_BATCH) {
+        let mut command = String::from("GETINFO");
+        for ip in batch {
+            command.push_str(" ip-to-country/");
+            command.push_str(ip);
+        }
+        match control.cmd(&command).await {
+            Ok(reply) => {
+                for line in &reply.lines {
+                    if let Some((key, cc)) = line.split_once('=')
+                        && let Some(ip) = key.strip_prefix("ip-to-country/")
+                    {
+                        countries.insert(ip.to_string(), cc.to_string());
+                    }
+                }
+            }
+            // No GeoIP database: every later batch would fail the same way,
+            // and no country code would match a relay either.
+            Err(error) if error.to_string().starts_with("551") => {
+                no_geoip = true;
+                break;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+
+    let mut exit_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut exits = 0;
+    let mut cache = HashMap::with_capacity(relays.len());
+    for relay in relays {
+        let country = countries
+            .get(&relay.ip)
+            .cloned()
+            .unwrap_or_else(|| "??".to_string());
+        if relay.exit {
+            exits += 1;
+            *exit_counts.entry(country.clone()).or_insert(0) += 1;
+        }
+        cache.insert(
+            relay.fp,
+            Relay {
+                nick: relay.nick,
+                ip: relay.ip,
+                country,
+            },
+        );
+    }
+
+    Ok(Snapshot {
+        relays: cache,
+        exit_counts,
+        exits,
+        no_geoip,
+        took: started.elapsed(),
+    })
+}
+
+/// Parse a `GETINFO ns/all` body: one `r` line per relay, each followed by an
+/// `s` line of flags.
+///
+/// `r <nick> <identity> <digest> <date> <time> <ip> <orport> <dirport>`.
+pub fn parse_ns_all(body: &str) -> Vec<NsRelay> {
+    let mut out: Vec<NsRelay> = Vec::new();
+    for line in body.lines() {
+        if let Some(rest) = line.strip_prefix("r ") {
+            let fields: Vec<&str> = rest.split(' ').collect();
+            let (Some(nick), Some(identity), Some(ip)) =
+                (fields.first(), fields.get(1), fields.get(5))
+            else {
+                continue;
+            };
+            let Some(fp) = fp_to_hex(identity) else {
+                continue;
+            };
+            out.push(NsRelay {
+                fp,
+                nick: (*nick).to_string(),
+                ip: (*ip).to_string(),
+                exit: false,
+            });
+        } else if let Some(flags) = line.strip_prefix("s ")
+            && let Some(relay) = out.last_mut()
+        {
+            relay.exit =
+                flags.split(' ').any(|f| f == "Exit") && !flags.split(' ').any(|f| f == "BadExit");
+        }
+    }
+    out
+}
+
+/// Decode a consensus identity — unpadded base64 — into the uppercase hex
+/// that CIRC events carry, so the two name the same relay.
+pub fn fp_to_hex(identity: &str) -> Option<String> {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bytes = Vec::with_capacity(20);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in identity.bytes() {
+        acc = (acc << 6) | ALPHABET.iter().position(|a| *a == c)? as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push((acc >> bits) as u8);
+        }
+    }
+    (!bytes.is_empty()).then(|| hex::encode_upper(bytes))
 }
 
 /// Owns the read half. Splits events from replies until the socket dies.
@@ -518,23 +759,23 @@ mod tests {
     }
 
     #[test]
-    fn exit_conf_with_country_and_strict() {
-        let lines = vec!["ExitNodes={de}".to_string(), "StrictNodes=1".to_string()];
-        assert_eq!(parse_exit_conf(&lines), (Some("de".into()), true));
+    fn exit_conf_with_country() {
+        let lines = vec!["ExitNodes={de}".to_string()];
+        assert_eq!(parse_exit_conf(&lines), Some("de".into()));
     }
 
-    /// Unset keys come back bare, without `=` — that is "no exit configured",
-    /// not an empty country.
+    /// An unset key comes back bare, without `=` — that is "no exit
+    /// configured", not an empty country.
     #[test]
-    fn exit_conf_unset_keys_are_none_and_false() {
-        let lines = vec!["ExitNodes".to_string(), "StrictNodes=0".to_string()];
-        assert_eq!(parse_exit_conf(&lines), (None, false));
+    fn exit_conf_unset_key_is_none() {
+        let lines = vec!["ExitNodes".to_string()];
+        assert_eq!(parse_exit_conf(&lines), None);
     }
 
     #[test]
     fn exit_conf_multiple_countries_join_with_comma() {
         let lines = vec!["ExitNodes={de},{ch}".to_string()];
-        assert_eq!(parse_exit_conf(&lines), (Some("de,ch".into()), false));
+        assert_eq!(parse_exit_conf(&lines), Some("de,ch".into()));
     }
 
     #[test]
@@ -554,6 +795,7 @@ mod tests {
         assert_eq!(
             ev,
             TorEvent::Circ {
+                exit_traffic: true,
                 id: 5,
                 status: "BUILT".into(),
                 path: vec![
@@ -583,6 +825,7 @@ mod tests {
         assert_eq!(
             ev,
             TorEvent::Circ {
+                exit_traffic: true,
                 id: 5,
                 status: "BUILT".into(),
                 path: vec![
@@ -604,11 +847,48 @@ mod tests {
         assert_eq!(
             parse_event("CIRC 7 LAUNCHED PURPOSE=GENERAL"),
             Some(TorEvent::Circ {
+                exit_traffic: true,
                 id: 7,
                 status: "LAUNCHED".into(),
                 path: vec![]
             })
         );
+    }
+
+    /// Internal, one-hop and timeout-measurement circuits end at relays no
+    /// user stream leaves through; taking one as the exit showed a French
+    /// relay while traffic left through Germany.
+    #[test]
+    fn circ_event_marks_circuits_user_traffic_cannot_leave_through() {
+        let exit_traffic = |line: &str| match parse_event(line) {
+            Some(TorEvent::Circ { exit_traffic, .. }) => exit_traffic,
+            other => panic!("not a CIRC event: {other:?}"),
+        };
+        assert!(exit_traffic(
+            "CIRC 1 BUILT $AAA~a,$BBB~b BUILD_FLAGS=NEED_CAPACITY PURPOSE=GENERAL"
+        ));
+        assert!(exit_traffic(
+            "CIRC 2 BUILT $AAA~a,$BBB~b PURPOSE=CONFLUX_LINKED"
+        ));
+        assert!(exit_traffic(
+            "CIRC 8 BUILT $AAA~a,$BBB~b PURPOSE=CONFLUX_UNLINKED"
+        ));
+        assert!(!exit_traffic(
+            "CIRC 3 BUILT $AAA~a,$BBB~b BUILD_FLAGS=IS_INTERNAL,NEED_CAPACITY PURPOSE=GENERAL"
+        ));
+        assert!(!exit_traffic(
+            "CIRC 4 BUILT $AAA~a BUILD_FLAGS=ONEHOP_TUNNEL PURPOSE=GENERAL"
+        ));
+        assert!(!exit_traffic(
+            "CIRC 5 BUILT $AAA~a,$BBB~b PURPOSE=MEASURE_TIMEOUT"
+        ));
+        assert!(!exit_traffic(
+            "CIRC 6 BUILT $AAA~a,$BBB~b PURPOSE=HS_VANGUARDS"
+        ));
+        // With no path, the first argument must still be read.
+        assert!(!exit_traffic(
+            "CIRC 7 LAUNCHED BUILD_FLAGS=IS_INTERNAL PURPOSE=GENERAL"
+        ));
     }
 
     #[test]
@@ -647,5 +927,164 @@ mod tests {
     #[test]
     fn ignores_unknown_events() {
         assert_eq!(parse_event("NOTICE something happened"), None);
+    }
+
+    /// Tor quotes `SUMMARY`, and the summary holds spaces — splitting on
+    /// spaces would truncate the header text to one word.
+    #[test]
+    fn parses_bootstrap_event_with_a_quoted_summary() {
+        assert_eq!(
+            parse_event(
+                r#"STATUS_CLIENT NOTICE BOOTSTRAP PROGRESS=45 TAG=loading_descriptors SUMMARY="Loading relay descriptors""#
+            ),
+            Some(TorEvent::Bootstrap {
+                progress: 45,
+                summary: "Loading relay descriptors".into(),
+            })
+        );
+    }
+
+    /// STATUS_CLIENT carries far more than bootstrap; anything else must be
+    /// dropped rather than parsed into a bogus progress.
+    #[test]
+    fn ignores_non_bootstrap_status_client_notices() {
+        assert_eq!(
+            parse_event("STATUS_CLIENT NOTICE CIRCUIT_ESTABLISHED"),
+            None
+        );
+        assert_eq!(
+            parse_event("STATUS_CLIENT WARN DANGEROUS_PORT PORT=23 RESULT=REJECT"),
+            None
+        );
+    }
+
+    #[test]
+    fn bootstrap_phase_reply_seeds_progress() {
+        let lines = vec![
+            r#"status/bootstrap-phase=NOTICE BOOTSTRAP PROGRESS=100 TAG=done SUMMARY="Done""#
+                .to_string(),
+            "OK".to_string(),
+        ];
+        assert_eq!(
+            parse_bootstrap_phase(&lines),
+            Some(TorEvent::Bootstrap {
+                progress: 100,
+                summary: "Done".into(),
+            })
+        );
+    }
+
+    /// Only versions behind the consensus warrant a warning: a `new` build is
+    /// ahead of the recommended list, not out of date.
+    #[test]
+    fn version_warning_only_for_outdated_builds() {
+        let status = |word: &str| {
+            parse_version_warning(&[format!("status/version/current={word}"), "OK".into()])
+        };
+        assert_eq!(status("obsolete").as_deref(), Some("obsolete"));
+        assert_eq!(status("old").as_deref(), Some("old"));
+        assert_eq!(status("unrecommended").as_deref(), Some("unrecommended"));
+        assert_eq!(status("recommended"), None);
+        assert_eq!(status("new"), None);
+        assert_eq!(status("experimental"), None);
+        assert_eq!(status("unknown"), None);
+    }
+
+    /// A `BadExit` relay carries the `Exit` flag but Tor will not exit
+    /// through it, so counting it would promise exits a country lacks.
+    #[test]
+    fn ns_all_counts_only_usable_exits() {
+        let body = concat!(
+            "r goodexit AAoQ1DAR6kkoo19hBAX5K0QztNw CBxUfIAvOU+C5iqjeK4K24NYVJs 2026-12-10 03:49:23 185.220.101.1 9001 0\n",
+            "s Exit Fast Running Stable Valid\n",
+            "w Bandwidth=56000\n",
+            "p accept 1-65535\n",
+            "r badexit TykSJXSBkUPyGyn+5rxBuzIbWBk CBxUfIAvOU+C5iqjeK4K24NYVJs 2026-12-10 03:49:23 185.220.101.2 9001 0\n",
+            "s BadExit Exit Fast Running Stable Valid\n",
+            "r middleonly 9YLZH8tqrNMnJRKKI1HeQQOJSZk CBxUfIAvOU+C5iqjeK4K24NYVJs 2026-12-10 03:49:23 185.220.101.3 9001 0\n",
+            "s Fast Guard Running Stable Valid\n",
+        );
+
+        let relays = parse_ns_all(body);
+
+        assert_eq!(relays.len(), 3);
+        assert_eq!(relays[0].nick, "goodexit");
+        assert_eq!(relays[0].ip, "185.220.101.1");
+        assert!(relays[0].exit);
+        assert!(!relays[1].exit, "BadExit cannot carry exit traffic");
+        assert!(!relays[2].exit);
+    }
+
+    /// The consensus names a relay in base64 and CIRC events in hex. Get the
+    /// decoding wrong and every circuit hop stays unresolved.
+    #[test]
+    fn consensus_identity_decodes_to_the_circuit_fingerprint() {
+        assert_eq!(
+            fp_to_hex("lpXfw1/+uGEym58asExGOXAgzjE").as_deref(),
+            Some("9695DFC35FFEB861329B9F1AB04C46397020CE31"),
+        );
+        assert_eq!(fp_to_hex("not base64!"), None);
+    }
+
+    /// Thousands of relays must not become thousands of round trips, and each
+    /// country's count must follow its own relays' addresses.
+    #[tokio::test]
+    async fn snapshot_batches_country_lookups_and_counts_per_country() {
+        const RELAYS: usize = 501;
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        // Every relay is an exit, so the counts must add up to all of them.
+        let mut body = String::new();
+        for i in 0..RELAYS {
+            // Distinct per relay: the cache is keyed by fingerprint.
+            let identity: String = (0..27)
+                .map(|k| match k {
+                    0 => ALPHABET[i % 64],
+                    1 => ALPHABET[(i / 64) % 64],
+                    _ => ALPHABET[k % 64],
+                } as char)
+                .collect();
+            body.push_str(&format!(
+                "r relay{i} {identity} CBxUfIAvOU+C5iqjeK4K24NYVJs 2026-12-10 03:49:23 10.{}.{}.1 9001 0\ns Exit Fast Running Stable Valid\n",
+                i / 256,
+                i % 256
+            ));
+        }
+        let germany = |ip: &str| ip.split('.').nth(1) == Some("0");
+
+        let fake = crate::fake_tor::FakeTor::start_with(move |cmd| {
+            if cmd == "GETINFO ns/all" {
+                return Some(format!("250+ns/all=\n{}\n.\n250 OK", body.trim_end()));
+            }
+            let args = cmd.strip_prefix("GETINFO ")?;
+            if !args.starts_with("ip-to-country/") {
+                return None;
+            }
+            let mut reply = String::new();
+            for key in args.split(' ') {
+                let ip = key.trim_start_matches("ip-to-country/");
+                reply.push_str(&format!(
+                    "250-{key}={}\n",
+                    if germany(ip) { "de" } else { "nl" }
+                ));
+            }
+            Some(reply + "250 OK")
+        })
+        .await;
+
+        let snapshot = snapshot(&fake.addr).await.expect("fake Tor answers");
+
+        let batches: Vec<String> = fake
+            .commands()
+            .into_iter()
+            .filter(|c| c.contains("ip-to-country/"))
+            .collect();
+        assert_eq!(batches.len(), 2, "501 addresses must cost two round trips");
+        assert_eq!(batches[0].split(' ').count() - 1, IP_BATCH);
+        assert_eq!(snapshot.relays.len(), RELAYS);
+        assert_eq!(snapshot.exits, RELAYS);
+        assert!(!snapshot.no_geoip);
+        let de = (0..RELAYS).filter(|i| i / 256 == 0).count();
+        assert_eq!(snapshot.exit_counts.get("de").copied(), Some(de));
+        assert_eq!(snapshot.exit_counts.get("nl").copied(), Some(RELAYS - de));
     }
 }

@@ -1,8 +1,12 @@
 use crate::app::{App, Focus, filter_countries};
+use crate::geo;
+use crate::proxy;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
+use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
+use ratatui::widgets::canvas::{Canvas, Line as MapLine, Map, MapResolution};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Row, Sparkline, Table};
 
 pub fn render(frame: &mut Frame, app: &App) {
@@ -19,7 +23,11 @@ pub fn render(frame: &mut Frame, app: &App) {
 
     let [circuits, streams] =
         Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(panes);
-    render_circuits(frame, circuits, app);
+    if app.show_map {
+        render_map(frame, circuits, app);
+    } else {
+        render_circuits(frame, circuits, app);
+    }
     render_streams(frame, streams, app);
     render_footer(frame, footer, app);
 
@@ -33,15 +41,33 @@ pub fn render(frame: &mut Frame, app: &App) {
 }
 
 fn render_header(frame: &mut Frame, area: Rect, app: &App) {
-    let (tor_text, tor_style) = if app.connected {
-        ("tor connected", Style::default().fg(Color::Green))
-    } else {
+    // Bootstrap replaces "tor connected": the control port answers long
+    // before Tor can carry traffic, so claiming a connection is a lie.
+    let (tor_text, tor_style) = if !app.connected {
         (
-            "DISCONNECTED — reconnecting",
+            "DISCONNECTED — reconnecting".to_string(),
             Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
         )
+    } else if app.bootstrap_progress < 100 {
+        let summary = match app.bootstrap_summary.as_str() {
+            "" => String::new(),
+            s => format!(" · {s}"),
+        };
+        (
+            format!("bootstrapping {}%{summary}", app.bootstrap_progress),
+            Style::default().fg(Color::Yellow),
+        )
+    } else {
+        (
+            "tor connected".to_string(),
+            Style::default().fg(Color::Green),
+        )
     };
-    let proxy = if app.proxy_on {
+    // Without a system proxy there is no state to show, so the header shows
+    // the address the user must point apps at instead.
+    let proxy = if !proxy::SYSTEM {
+        proxy::SOCKS_URL
+    } else if app.proxy_on {
         "proxy on"
     } else {
         "proxy off"
@@ -61,7 +87,6 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
         None => "none".into(),
     };
     let want = app.exit_country.as_deref().unwrap_or("any");
-    let strict = if app.strict { " strict" } else { "" };
 
     let mut spans = vec![
         Span::styled(tor_text, tor_style),
@@ -86,7 +111,6 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
             want.to_string(),
             Style::default().add_modifier(Modifier::BOLD),
         ),
-        Span::styled(strict, Style::default().fg(Color::Yellow)),
     ];
     if app.verifying {
         spans.push(Span::raw("  ip: "));
@@ -97,6 +121,32 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
     } else if let Some(ip) = &app.external_ip {
         spans.push(Span::raw("  ip: "));
         spans.push(Span::styled(ip.clone(), Style::default().fg(Color::Green)));
+    }
+    // Silent until the snapshot lands: unknown counts are not zero counts.
+    if let Some(warning) = app.no_exit_warning() {
+        spans.push(Span::raw("  │  "));
+        spans.push(Span::styled(warning, Style::default().fg(Color::Yellow)));
+    }
+    if let Some(status) = &app.version_warning {
+        spans.push(Span::raw("  │  "));
+        spans.push(Span::styled(
+            format!("tor {status}"),
+            Style::default().fg(Color::Yellow),
+        ));
+    }
+    if let Some(every) = app.rotate_every {
+        spans.push(Span::raw("  │  "));
+        spans.push(Span::styled(
+            format!("rotate {}m", every.as_secs() / 60),
+            Style::default().fg(Color::DarkGray),
+        ));
+    }
+    if let Some(transport) = &app.bridges {
+        spans.push(Span::raw("  │  "));
+        spans.push(Span::styled(
+            format!("bridges: {transport}"),
+            Style::default().fg(Color::DarkGray),
+        ));
     }
     let line = Line::from(spans);
     frame.render_widget(
@@ -175,6 +225,80 @@ fn render_circuits(frame: &mut Frame, area: Rect, app: &App) {
     );
 }
 
+/// The current circuit's hops on a world map, at country centroids.
+fn render_map(frame: &mut Frame, area: Rect, app: &App) {
+    let Some(circuit) = app.current_circuit() else {
+        frame.render_widget(
+            Paragraph::new("no circuit yet — Tor builds one as soon as traffic flows")
+                .block(Block::default().borders(Borders::ALL).title(" map ")),
+            area,
+        );
+        return;
+    };
+
+    let codes = circuit
+        .path
+        .iter()
+        .map(|hop| match app.relays.get(&hop.fp) {
+            Some(relay) => relay.country.to_uppercase(),
+            None => "??".to_string(),
+        });
+    // A hop Tor could not place — "??", or a code the centroid table lacks —
+    // has nowhere to go on the canvas, so name it in the title instead.
+    let (placed, unplaced): (Vec<_>, Vec<_>) =
+        codes.partition(|code| geo::centroid(code).is_some());
+    let placed: Vec<(String, (f64, f64))> = placed
+        .into_iter()
+        .map(|code| {
+            let point = geo::centroid(&code).expect("partitioned on having a centroid");
+            (code, point)
+        })
+        .collect();
+
+    let title = if unplaced.is_empty() {
+        " map ".to_string()
+    } else {
+        format!(" map — not placed: {} ", unplaced.join(", "))
+    };
+
+    frame.render_widget(
+        Canvas::default()
+            .block(Block::default().borders(Borders::ALL).title(title))
+            .marker(Marker::Braille)
+            .x_bounds([-180.0, 180.0])
+            .y_bounds([-90.0, 90.0])
+            .paint(|ctx| {
+                ctx.draw(&Map {
+                    resolution: MapResolution::High,
+                    color: Color::DarkGray,
+                });
+                ctx.layer();
+                for pair in placed.windows(2) {
+                    ctx.draw(&MapLine {
+                        x1: pair[0].1.1,
+                        y1: pair[0].1.0,
+                        x2: pair[1].1.1,
+                        y2: pair[1].1.0,
+                        color: Color::Yellow,
+                    });
+                }
+                for (index, (code, (lat, lon))) in placed.iter().enumerate() {
+                    let colour = if index + 1 == placed.len() {
+                        Color::LightGreen
+                    } else {
+                        Color::LightCyan
+                    };
+                    ctx.print(
+                        *lon,
+                        *lat,
+                        Span::styled(code.clone(), Style::default().fg(colour)),
+                    );
+                }
+            }),
+        area,
+    );
+}
+
 fn render_streams(frame: &mut Frame, area: Rect, app: &App) {
     let rows: Vec<Row> = app
         .streams
@@ -210,7 +334,7 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
     let text = match &app.status {
         Some(message) => Span::styled(message.clone(), Style::default().fg(Color::Yellow)),
         None => Span::styled(
-            "q quit  e exit country  n new circuit  p toggle proxy  s strict  t tor  ? help",
+            "q quit  e exit country  n new circuit  r rotate  m map  p toggle proxy  t tor  ? help",
             Style::default().fg(Color::DarkGray),
         ),
     };
@@ -250,28 +374,61 @@ fn render_picker(frame: &mut Frame, area: Rect, app: &App) {
         .iter()
         .enumerate()
         .map(|(i, (code, name))| {
+            // A country with no running exit is unpickable, so it reads dim.
+            let exits = app.exit_total(&[code]);
             let style = if i == app.picker.selected {
                 Style::default().fg(Color::Black).bg(Color::Cyan)
+            } else if exits == Some(0) {
+                Style::default().fg(Color::DarkGray)
             } else {
                 Style::default()
             };
-            ListItem::new(format!("{code}  {name}")).style(style)
+            let mark = if app.picker.marked.contains(*code) {
+                'x'
+            } else {
+                ' '
+            };
+            let count = match exits {
+                Some(n) => n.to_string(),
+                None => String::new(),
+            };
+            ListItem::new(format!("[{mark}] {code}  {name:<18}{count}")).style(style)
         })
         .collect();
 
     frame.render_widget(
-        List::new(items).block(Block::default().borders(Borders::ALL)),
+        List::new(items).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" Tab marks · Enter applies "),
+        ),
         list_area,
     );
 }
 
 /// Keybinds shown by the `?` overlay. Wording matches the README key table.
 const HELP: &[(&str, &str)] = &[
-    ("q / Esc", "quit (stops Tor, proxy off)"),
-    ("e", "choose exit country"),
+    (
+        "q / Esc",
+        if proxy::SYSTEM {
+            "quit (stops Tor, proxy off)"
+        } else {
+            "quit (stops Tor)"
+        },
+    ),
+    ("e", "choose exit countries"),
+    ("Tab", "in the picker: mark a country"),
     ("n", "new circuit (SIGNAL NEWNYM)"),
-    ("p", "toggle the Wi-Fi SOCKS proxy"),
-    ("s", "toggle StrictNodes"),
+    ("r", "auto-rotate the circuit: off / 1m / 5m / 10m"),
+    ("m", "show the circuit on a world map"),
+    (
+        "p",
+        if proxy::SYSTEM {
+            "toggle the Wi-Fi SOCKS proxy"
+        } else {
+            "no system proxy — apps use socks5h://127.0.0.1:9050"
+        },
+    ),
     ("t", "start / stop Tor"),
     ("?", "this help"),
 ];
@@ -306,4 +463,61 @@ fn render_help(frame: &mut Frame, area: Rect) {
         Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(" keys ")),
         popup,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::Circuit;
+    use crate::control::{Hop, Relay};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    fn hop(fp: &str) -> Hop {
+        Hop {
+            fp: fp.into(),
+            nick: "relay".into(),
+        }
+    }
+
+    /// The map must place the hops it knows and say which it could not, or a
+    /// circuit through an unmapped relay would look like a shorter circuit.
+    #[test]
+    fn map_labels_known_hops_and_names_the_rest() {
+        let mut app = App {
+            show_map: true,
+            ..App::default()
+        };
+        app.circuits.insert(
+            1,
+            Circuit {
+                status: "BUILT".into(),
+                path: vec![hop("GUARD"), hop("EXIT")],
+                exit_traffic: true,
+            },
+        );
+        app.relays.insert(
+            "GUARD".into(),
+            Relay {
+                nick: "guard".into(),
+                ip: "10.0.0.1".into(),
+                country: "de".into(),
+            },
+        );
+
+        let mut terminal = Terminal::new(TestBackend::new(90, 30)).expect("test backend");
+        terminal
+            .draw(|frame| render(frame, &app))
+            .expect("render the map");
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+
+        assert!(screen.contains("not placed: ??"), "{screen}");
+        assert!(screen.contains("DE"), "{screen}");
+    }
 }
