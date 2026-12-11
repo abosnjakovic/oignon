@@ -130,6 +130,11 @@ pub enum TorEvent {
         id: u32,
         status: String,
         path: Vec<Hop>,
+        /// Whether user streams can leave through this circuit: `PURPOSE`
+        /// GENERAL or any CONFLUX_*, and not built `IS_INTERNAL` or as a
+        /// `ONEHOP_TUNNEL`. Internal, directory and timeout-measurement
+        /// circuits end at relays no user traffic exits through.
+        exit_traffic: bool,
     },
     Stream {
         id: u32,
@@ -158,11 +163,30 @@ pub fn parse_event(line: &str) -> Option<TorEvent> {
             let status = it.next()?.to_string();
             // The path is optional: LAUNCHED has none, and the next token is
             // then a `KEY=VALUE` argument. A path token always starts with '$'.
-            let path = match it.next() {
-                Some(tok) if tok.starts_with('$') => parse_path(tok),
-                _ => Vec::new(),
+            let rest: Vec<&str> = it.collect();
+            let (path, args) = match rest.split_first() {
+                Some((tok, args)) if tok.starts_with('$') => (parse_path(tok), args),
+                _ => (Vec::new(), rest.as_slice()),
             };
-            Some(TorEvent::Circ { id, status, path })
+            let internal = args
+                .iter()
+                .filter_map(|a| a.strip_prefix("BUILD_FLAGS="))
+                .flat_map(|flags| flags.split(','))
+                .any(|flag| matches!(flag, "IS_INTERNAL" | "ONEHOP_TUNNEL"));
+            // No PURPOSE means a Tor too old to say; keep treating it as general.
+            // Conflux legs are built CONFLUX_UNLINKED and only become LINKED
+            // through a CIRC_MINOR event we don't subscribe to, so accept both.
+            let exit_traffic = !internal
+                && args
+                    .iter()
+                    .find_map(|a| a.strip_prefix("PURPOSE="))
+                    .is_none_or(|p| p == "GENERAL" || p.starts_with("CONFLUX_"));
+            Some(TorEvent::Circ {
+                id,
+                status,
+                path,
+                exit_traffic,
+            })
         }
         "STREAM" => Some(TorEvent::Stream {
             id: it.next()?.parse().ok()?,
@@ -771,6 +795,7 @@ mod tests {
         assert_eq!(
             ev,
             TorEvent::Circ {
+                exit_traffic: true,
                 id: 5,
                 status: "BUILT".into(),
                 path: vec![
@@ -800,6 +825,7 @@ mod tests {
         assert_eq!(
             ev,
             TorEvent::Circ {
+                exit_traffic: true,
                 id: 5,
                 status: "BUILT".into(),
                 path: vec![
@@ -821,11 +847,48 @@ mod tests {
         assert_eq!(
             parse_event("CIRC 7 LAUNCHED PURPOSE=GENERAL"),
             Some(TorEvent::Circ {
+                exit_traffic: true,
                 id: 7,
                 status: "LAUNCHED".into(),
                 path: vec![]
             })
         );
+    }
+
+    /// Internal, one-hop and timeout-measurement circuits end at relays no
+    /// user stream leaves through; taking one as the exit showed a French
+    /// relay while traffic left through Germany.
+    #[test]
+    fn circ_event_marks_circuits_user_traffic_cannot_leave_through() {
+        let exit_traffic = |line: &str| match parse_event(line) {
+            Some(TorEvent::Circ { exit_traffic, .. }) => exit_traffic,
+            other => panic!("not a CIRC event: {other:?}"),
+        };
+        assert!(exit_traffic(
+            "CIRC 1 BUILT $AAA~a,$BBB~b BUILD_FLAGS=NEED_CAPACITY PURPOSE=GENERAL"
+        ));
+        assert!(exit_traffic(
+            "CIRC 2 BUILT $AAA~a,$BBB~b PURPOSE=CONFLUX_LINKED"
+        ));
+        assert!(exit_traffic(
+            "CIRC 8 BUILT $AAA~a,$BBB~b PURPOSE=CONFLUX_UNLINKED"
+        ));
+        assert!(!exit_traffic(
+            "CIRC 3 BUILT $AAA~a,$BBB~b BUILD_FLAGS=IS_INTERNAL,NEED_CAPACITY PURPOSE=GENERAL"
+        ));
+        assert!(!exit_traffic(
+            "CIRC 4 BUILT $AAA~a BUILD_FLAGS=ONEHOP_TUNNEL PURPOSE=GENERAL"
+        ));
+        assert!(!exit_traffic(
+            "CIRC 5 BUILT $AAA~a,$BBB~b PURPOSE=MEASURE_TIMEOUT"
+        ));
+        assert!(!exit_traffic(
+            "CIRC 6 BUILT $AAA~a,$BBB~b PURPOSE=HS_VANGUARDS"
+        ));
+        // With no path, the first argument must still be read.
+        assert!(!exit_traffic(
+            "CIRC 7 LAUNCHED BUILD_FLAGS=IS_INTERNAL PURPOSE=GENERAL"
+        ));
     }
 
     #[test]
