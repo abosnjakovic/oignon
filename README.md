@@ -46,6 +46,7 @@ or
 
     oi                  # starts Tor if needed, adopts it if running
     oi de               # same, requesting exits in Germany
+    oi --bridges obfs4  # reach Tor through the bundle's obfs4 bridges
 
 (the installed command is `oi`; use `cargo run` / `cargo run de` from a checkout)
 
@@ -96,6 +97,15 @@ circuits: connections already open — a download, an SSH session — stay on
 their old circuit and exit until they end. A manual `n` or an exit change
 restarts the countdown, and nothing rotates while Tor is disconnected.
 
+`oi --bridges obfs4` (or `snowflake`) reaches Tor through bridges instead of
+a public guard, for networks that block Tor. The bridge lines ship with the
+Tor Expert Bundle, so oignon offers to download it even when a `tor` is
+already on PATH, and the header shows `bridges: obfs4`. Bridges are chosen
+when Tor starts, so they need a Tor oignon starts itself — with one already
+running, stop it first. The first hop is a bridge, which is not in the
+consensus, so it shows as `bridge [??]`. Details:
+[docs/configuration.md](docs/configuration.md).
+
 ## Documentation
 
 | Page | Covers |
@@ -103,4 +113,4 @@ restarts the countdown, and nothing rotates while Tor is disconnected.
 | [Architecture](docs/architecture.md) | Module layout, data flow, state model, testing philosophy |
 | [Tor lifecycle](docs/tor-lifecycle.md) | Process ownership, stop paths, proxy follow, verified exit IP, CLI |
 | [Control protocol](docs/control-protocol.md) | Reply framing, handshake, events, geo lookups, exit switching |
-| [Configuration](docs/configuration.md) | torrc, GeoIP setup, proxy per platform, demo recordings |
+| [Configuration](docs/configuration.md) | torrc, GeoIP setup, bridges, proxy per platform, demo recordings |

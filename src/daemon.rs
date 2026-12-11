@@ -35,6 +35,65 @@ pub fn valid_country(s: &str) -> Option<String> {
     (s.len() == 2 && s.chars().all(|c| c.is_ascii_alphabetic())).then(|| s.to_ascii_lowercase())
 }
 
+/// Bridge transports oignon offers, each with its `pluggableTransports` key
+/// in the bundle's `pt_config.json`. Snowflake's client is `lyrebird` too,
+/// but it is configured through its own entry.
+const TRANSPORTS: [(&str, &str); 2] = [("obfs4", "lyrebird"), ("snowflake", "snowflake")];
+
+/// The transport name, if oignon knows it.
+pub fn valid_transport(name: &str) -> Option<&'static str> {
+    TRANSPORTS
+        .iter()
+        .find(|(transport, _)| *transport == name)
+        .map(|(transport, _)| *transport)
+}
+
+/// Where the bundle keeps `lyrebird` and `pt_config.json`. Only the bundle
+/// ships them — a tor from PATH has no pluggable transports of its own.
+pub fn pt_dir(home: &str) -> String {
+    format!("{home}/.local/share/oignon/tor/pluggable_transports")
+}
+
+/// Tor command-line arguments for the bundle's built-in bridges of one
+/// transport, read from `pt_config.json`.
+///
+/// Repeated `--Bridge` arguments accumulate, and command-line values replace
+/// the torrc's for the same option, so one pair per line is right either way.
+pub fn bridge_args(config: &str, pt_dir: &str, transport: &str) -> Result<Vec<String>> {
+    let plugin_key = TRANSPORTS
+        .iter()
+        .find(|(name, _)| *name == transport)
+        .map(|(_, key)| *key)
+        .with_context(|| format!("unknown transport `{transport}`"))?;
+    let config: serde_json::Value =
+        serde_json::from_str(config).context("parsing pt_config.json")?;
+
+    let plugin = config["pluggableTransports"][plugin_key]
+        .as_str()
+        .with_context(|| format!("no {plugin_key} entry in pt_config.json"))?
+        // The option name is passed separately on the command line.
+        .strip_prefix("ClientTransportPlugin ")
+        .with_context(|| format!("{plugin_key} entry is not a ClientTransportPlugin line"))?
+        // `${pt_path}` is concatenated straight onto the binary name.
+        .replace("${pt_path}", &format!("{pt_dir}/"));
+
+    let lines = config["bridges"][transport]
+        .as_array()
+        .with_context(|| format!("no {transport} bridges in pt_config.json"))?;
+    let mut args = vec![
+        "--UseBridges".to_string(),
+        "1".to_string(),
+        "--ClientTransportPlugin".to_string(),
+        plugin,
+    ];
+    for line in lines {
+        let line = line.as_str().context("bridge line is not a string")?;
+        args.push("--Bridge".to_string());
+        args.push(line.to_string());
+    }
+    Ok(args)
+}
+
 /// Tor Expert Bundle pinned for self-install when no `tor` exists.
 pub const BUNDLE_VERSION: &str = "15.0.19";
 /// Keyed by OS then arch: 15.0.19 ships no linux-aarch64 build, so that pair
@@ -172,7 +231,7 @@ async fn codesign(dest: &str, tor_bin: &str) -> Result<()> {
 
 /// Spawn Tor as a child process — never `--runasdaemon`, quitting oignon
 /// must take Tor down. `kill_on_drop` is the panic backstop.
-pub fn start(tor_bin: &str, country: Option<&str>) -> Result<Daemon> {
+pub fn start(tor_bin: &str, country: Option<&str>, bridges: Option<&str>) -> Result<Daemon> {
     let home = std::env::var("HOME").context("HOME not set")?;
     let mut cmd = Command::new(tor_bin);
     cmd.args(tor_config_args(&home))
@@ -189,6 +248,12 @@ pub fn start(tor_bin: &str, country: Option<&str>) -> Result<Daemon> {
     }
     if let Some(cc) = country {
         cmd.args(["--ExitNodes", &format!("{{{cc}}}")]);
+    }
+    if let Some(transport) = bridges {
+        let pt_dir = pt_dir(&home);
+        let config = std::fs::read_to_string(format!("{pt_dir}/pt_config.json"))
+            .context("reading pt_config.json — reinstall the Tor Expert Bundle")?;
+        cmd.args(bridge_args(&config, &pt_dir, transport)?);
     }
     let child = cmd.spawn().context("spawning tor (is it installed?)")?;
     Ok(Daemon::Spawned(child))
@@ -344,6 +409,79 @@ mod tests {
         assert_eq!(valid_country("deu"), None);
         assert_eq!(valid_country("d1"), None);
         assert_eq!(valid_country(""), None);
+    }
+
+    /// Trimmed from the 15.0.19 bundle's `pluggable_transports/pt_config.json`:
+    /// two of the seven obfs4 lines, one of the two snowflake lines.
+    const PT_CONFIG: &str = r#"{
+      "recommendedDefault": "obfs4",
+      "pluggableTransports": {
+        "lyrebird": "ClientTransportPlugin meek_lite,obfs2,obfs3,obfs4,scramblesuit,webtunnel exec ${pt_path}lyrebird",
+        "snowflake": "ClientTransportPlugin snowflake exec ${pt_path}lyrebird",
+        "conjure": "ClientTransportPlugin conjure exec ${pt_path}conjure-client -registerURL https://registration.refraction.network/api"
+      },
+      "bridges": {
+        "meek": ["meek_lite 192.0.2.20:80 url=https://1603026938.rsc.cdn77.org front=www.phpmyadmin.net utls=HelloRandomizedALPN"],
+        "obfs4": [
+          "obfs4 37.218.245.14:38224 D9A82D2F9C2F65A18407B1D2B764F130847F8B5D cert=bjRaMrr1BRiAW8IE9U5z27fQaYgOhX1UCmOpg2pFpoMvo6ZgQMzLsaTzzQNTlm7hNcb+Sg iat-mode=0",
+          "obfs4 185.177.207.154:8443 2A6EA6A74E4C98CC1DC3E7F57BEA060C6A64B382 cert=XF4F3qLBiXBqpuTVJ1uMmUDXqRe/HCYNaVwpa5lWXVVFwuc0mSsQDYOfRjWyLG6qJUk+2Q iat-mode=0"
+        ],
+        "snowflake": ["snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 fingerprint=2B280B23E1107BB62ABFC40DDCC8824814F80A72 url=https://1098762253.rsc.cdn77.org/ fronts=foursquare.com,github.githubassets.com ice=stun:stun.l.google.com:19302 utls-imitate=hellorandomizedalpn"]
+      }
+    }"#;
+
+    /// Tor runs the transport binary itself, so the plugin line must carry an
+    /// absolute path, and every bridge of that transport must reach the
+    /// command line — Tor tries them in turn and most are blocked somewhere.
+    #[test]
+    fn obfs4_bridges_come_from_the_bundle_config() {
+        let args = bridge_args(
+            PT_CONFIG,
+            "/home/u/.local/share/oignon/tor/pluggable_transports",
+            "obfs4",
+        )
+        .expect("the recorded config holds obfs4");
+
+        assert_eq!(args[..2], ["--UseBridges", "1"]);
+        assert_eq!(args[2], "--ClientTransportPlugin");
+        assert_eq!(
+            args[3],
+            "meek_lite,obfs2,obfs3,obfs4,scramblesuit,webtunnel exec /home/u/.local/share/oignon/tor/pluggable_transports/lyrebird"
+        );
+        let bridges: Vec<&String> = args[4..]
+            .chunks(2)
+            .map(|pair| {
+                assert_eq!(pair[0], "--Bridge");
+                &pair[1]
+            })
+            .collect();
+        assert_eq!(bridges.len(), 2, "{args:?}");
+        assert!(
+            bridges.iter().all(|line| line.starts_with("obfs4 ")),
+            "{bridges:?}"
+        );
+    }
+
+    /// Snowflake runs on lyrebird too, but under its own plugin entry — the
+    /// obfs4 entry does not list `snowflake`, so Tor would reject the bridges.
+    #[test]
+    fn snowflake_uses_its_own_plugin_entry() {
+        let args = bridge_args(PT_CONFIG, "/pt", "snowflake")
+            .expect("the recorded config holds snowflake");
+
+        assert_eq!(args[3], "snowflake exec /pt/lyrebird");
+        assert_eq!(
+            args.iter().filter(|a| *a == "--Bridge").count(),
+            1,
+            "{args:?}"
+        );
+    }
+
+    #[test]
+    fn unknown_transports_are_refused() {
+        assert!(bridge_args(PT_CONFIG, "/pt", "meek").is_err());
+        assert_eq!(valid_transport("obfs4"), Some("obfs4"));
+        assert_eq!(valid_transport("meek"), None);
     }
 
     fn scratch_home(name: &str) -> String {
