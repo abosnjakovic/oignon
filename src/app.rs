@@ -1,4 +1,4 @@
-use crate::control::{Relay, TorEvent};
+use crate::control::{Relay, Snapshot, TorEvent};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 /// Samples retained for the bandwidth sparkline. Tor emits one BW event per
@@ -64,6 +64,11 @@ pub struct App {
     pub bootstrap_summary: String,
     /// Set when Tor's own version check says this build is behind.
     pub version_warning: Option<String>,
+    /// Running exits per country, from the last consensus snapshot. `None`
+    /// until the first snapshot lands: no counts known is not zero counts.
+    pub exit_counts: Option<BTreeMap<String, usize>>,
+    /// Tor has no GeoIP database, so no country code matches any relay.
+    pub no_geoip: bool,
 }
 
 impl App {
@@ -172,13 +177,62 @@ impl App {
         };
         self.focus = Focus::Picker;
     }
+
+    /// Fold a consensus snapshot into state. Its entries win over the cache:
+    /// a refresh carries the relay's current address and country.
+    pub fn apply_snapshot(&mut self, snapshot: Snapshot) {
+        let total = snapshot.relays.len();
+        self.relays.extend(snapshot.relays);
+        self.exit_counts = Some(snapshot.exit_counts);
+        self.no_geoip = snapshot.no_geoip;
+        self.status = Some(format!(
+            "{total} relays, {} exits in {:.1}s",
+            snapshot.exits,
+            snapshot.took.as_secs_f32()
+        ));
+    }
+
+    /// Running exits known across a country set, or `None` while no snapshot
+    /// has arrived. `ExitNodes` is a hard filter — Tor builds no exit circuit
+    /// at all when the set holds no running exit — so a total of zero is a
+    /// dead configuration, while an unknown total must block nothing.
+    pub fn exit_total(&self, countries: &[&str]) -> Option<usize> {
+        let counts = self.exit_counts.as_ref()?;
+        Some(
+            countries
+                .iter()
+                .map(|cc| counts.get(*cc).copied().unwrap_or(0))
+                .sum(),
+        )
+    }
+
+    /// Why the configured set can carry no traffic, for the header.
+    pub fn no_exit_warning(&self) -> Option<String> {
+        let want = self.exit_country.as_deref()?;
+        let codes: Vec<&str> = want.split(',').collect();
+        (self.exit_total(&codes)? == 0).then(|| format!("no exits for {want}"))
+    }
+
+    /// The reason a country set must not be applied, if there is one.
+    pub fn exit_refusal(&self, countries: &[&str]) -> Option<String> {
+        if self.exit_total(countries)? != 0 {
+            return None;
+        }
+        Some(if self.no_geoip {
+            "tor has no GeoIP data, so country exits would match no relay".to_string()
+        } else {
+            format!(
+                "no running exits in {} — nothing would leave Tor",
+                countries.join(",")
+            )
+        })
+    }
 }
 
 /// Exit countries offered by the picker.
 ///
-/// The control protocol cannot report how many exits each country has, so no
-/// counts are shown. If a country has no usable exit, Tor silently falls back
-/// to another unless `StrictNodes` is set.
+/// The snapshot counts each one's running exits; a country with none gets no
+/// exit circuit at all, because `ExitNodes` is a hard filter.
 const COUNTRIES: &[(&str, &str)] = &[
     ("at", "Austria"),
     ("au", "Australia"),

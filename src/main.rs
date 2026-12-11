@@ -9,8 +9,8 @@ mod ui;
 use anyhow::Result;
 use app::{App, Focus, filter_countries};
 use control::{
-    CONTROL_ADDR, Control, TorEvent, connect, parse_bootstrap_phase, parse_circuit_status,
-    parse_exit_conf, parse_version_warning,
+    CONTROL_ADDR, Control, Snapshot, TorEvent, connect, parse_bootstrap_phase,
+    parse_circuit_status, parse_exit_conf, parse_version_warning,
 };
 use crossterm::event::{Event, EventStream, KeyCode, KeyEventKind};
 use daemon::Daemon;
@@ -20,6 +20,10 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant, interval};
 
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
+
+/// How often the consensus snapshot is retaken. The consensus itself is
+/// published hourly, so anything shorter re-reads the same relays.
+const SNAPSHOT_EVERY: Duration = Duration::from_secs(60 * 60);
 
 enum Conn {
     Up(Control),
@@ -158,6 +162,11 @@ async fn run(
     // shows for one fetch window at most. Track a generation if it bites.
     let (verify_tx, mut verify_rx) = mpsc::channel::<Option<String>>(4);
 
+    let (snapshot_tx, mut snapshot_rx) = mpsc::channel::<Result<Snapshot, String>>(1);
+    // Pushed forward whenever one is spawned, so the connect snapshot and the
+    // hourly refresh cannot overlap.
+    let mut snapshot_at = Instant::now() + SNAPSHOT_EVERY;
+
     let mut keys = EventStream::new();
     let mut tick = interval(Duration::from_millis(100));
 
@@ -201,6 +210,12 @@ async fn run(
                 }
                 app.external_ip = result;
             }
+            Some(result) = snapshot_rx.recv() => {
+                match result {
+                    Ok(snapshot) => app.apply_snapshot(snapshot),
+                    Err(error) => app.status = Some(format!("relay snapshot failed: {error}")),
+                }
+            }
             _ = tick.tick() => {
                 // Retry only while a daemon exists — a deliberately stopped
                 // Tor must not trigger reconnect spam.
@@ -222,6 +237,8 @@ async fn run(
                                     }
                                     app.proxy_on = proxy::is_enabled().unwrap_or(app.proxy_on);
                                     spawn_verify(&mut app, &verify_tx);
+                                    spawn_snapshot(&snapshot_tx);
+                                    snapshot_at = Instant::now() + SNAPSHOT_EVERY;
                                     conn = Conn::Up(control);
                                     events = new_events;
                                     // Seeded circuits arrive with no CIRC event to
@@ -237,6 +254,12 @@ async fn run(
                             }
                         }
                     }
+                // The consensus turns over through the day, and a country can
+                // lose its last exit between refreshes.
+                if matches!(conn, Conn::Up(_)) && Instant::now() >= snapshot_at {
+                    spawn_snapshot(&snapshot_tx);
+                    snapshot_at = Instant::now() + SNAPSHOT_EVERY;
+                }
             }
         }
     }
@@ -251,6 +274,18 @@ fn spawn_verify(app: &mut App, tx: &mpsc::Sender<Option<String>>) {
     let tx = tx.clone();
     tokio::spawn(async move {
         let _ = tx.send(daemon::fetch_external_ip().await).await;
+    });
+}
+
+/// Take a consensus snapshot on its own control connection. `ns/all` and the
+/// country lookups take seconds, so they never run on the render loop.
+fn spawn_snapshot(tx: &mpsc::Sender<Result<Snapshot, String>>) {
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        let result = control::snapshot(CONTROL_ADDR)
+            .await
+            .map_err(|error| format!("{error:#}"));
+        let _ = tx.send(result).await;
     });
 }
 
@@ -470,6 +505,13 @@ async fn handle_picker_key(
             if chosen.is_empty() {
                 return;
             }
+            // The picker stays open on a refusal, so the user can mark a
+            // country that actually has exits.
+            let codes: Vec<&str> = chosen.iter().map(String::as_str).collect();
+            if let Some(reason) = app.exit_refusal(&codes) {
+                app.status = Some(reason);
+                return;
+            }
             let joined = chosen.join(",");
             // SETCONF alone leaves existing circuits on their old exit.
             // NEWNYM forces new streams onto new circuits.
@@ -550,15 +592,87 @@ mod tests {
     /// Drive the picker the way a user does: through the real key handler,
     /// against a fake control port, starting from a freshly opened picker.
     async fn picker(fake: &FakeTor, keys: &[KeyCode]) -> App {
+        picker_from(App::default(), fake, keys).await
+    }
+
+    /// The same, from state a snapshot has already reached.
+    async fn picker_from(mut app: App, fake: &FakeTor, keys: &[KeyCode]) -> App {
         let (control, _events) = connect(&fake.addr).await.expect("fake Tor accepts us");
         let mut conn = Conn::Up(control);
         let (tx, _rx) = mpsc::channel(1);
-        let mut app = App::default();
         app.open_picker();
         for key in keys {
             handle_picker_key(*key, &mut app, &mut conn, &tx).await;
         }
         app
+    }
+
+    fn sets_exit_nodes(fake: &FakeTor) -> bool {
+        fake.commands()
+            .iter()
+            .any(|c| c.starts_with("SETCONF ExitNodes"))
+    }
+
+    /// `ExitNodes` is a hard filter: applying a country the consensus has no
+    /// exit in kills every exit circuit, so the pick must not reach Tor.
+    #[tokio::test]
+    async fn enter_refuses_a_country_with_no_known_exits() {
+        let fake = FakeTor::start(&[]).await;
+        let known = App {
+            exit_counts: Some([("nl".to_string(), 12)].into_iter().collect()),
+            ..App::default()
+        };
+        let app = picker_from(
+            known,
+            &fake,
+            &keys(&[&typing("germany"), &[KeyCode::Enter]]),
+        )
+        .await;
+
+        assert!(!sets_exit_nodes(&fake), "{:?}", fake.commands());
+        assert_eq!(app.exit_country, None);
+        assert!(
+            app.status.as_deref().unwrap_or_default().contains("de"),
+            "the status must name the dead country: {:?}",
+            app.status
+        );
+    }
+
+    /// Without a GeoIP database Tor matches no country code at all, so every
+    /// country is dead, not just the empty ones.
+    #[tokio::test]
+    async fn enter_refuses_every_country_without_geoip() {
+        let fake = FakeTor::start(&[
+            (
+                "GETINFO ns/all",
+                concat!(
+                    "250+ns/all=\n",
+                    "r relay AAoQ1DAR6kkoo19hBAX5K0QztNw CBxUfIAvOU+C5iqjeK4K24NYVJs 2026-12-10 03:49:23 185.220.101.1 9001 0\n",
+                    "s Exit Fast Running Stable Valid\n",
+                    ".\n250 OK",
+                ),
+            ),
+            ("GETINFO ip-to-country/", "551 GeoIP data not loaded"),
+        ])
+        .await;
+        let snapshot = control::snapshot(&fake.addr).await.expect("ns/all answers");
+        assert!(snapshot.no_geoip, "a 551 means Tor has no GeoIP data");
+
+        let mut known = App::default();
+        known.apply_snapshot(snapshot);
+        let app = picker_from(
+            known,
+            &fake,
+            &keys(&[&typing("germany"), &[KeyCode::Enter]]),
+        )
+        .await;
+
+        assert!(!sets_exit_nodes(&fake), "{:?}", fake.commands());
+        assert!(
+            app.status.as_deref().unwrap_or_default().contains("GeoIP"),
+            "the status must give the real reason: {:?}",
+            app.status
+        );
     }
 
     fn typing(text: &str) -> Vec<KeyCode> {
