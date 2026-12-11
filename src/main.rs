@@ -286,8 +286,9 @@ async fn run(
                                     }
                                     app.proxy_on = proxy::is_enabled().unwrap_or(app.proxy_on);
                                     spawn_verify(&mut app, &verify_tx);
-                                    spawn_snapshot(&snapshot_tx);
-                                    snapshot_at = Instant::now() + SNAPSHOT_EVERY;
+                                    // Due now, but taken by the tick below only once
+                                    // bootstrap reaches 100 %.
+                                    snapshot_at = Instant::now();
                                     // A reconnect builds circuits from scratch,
                                     // so the countdown starts again here too.
                                     app.rotate_restart(Instant::now());
@@ -307,8 +308,12 @@ async fn run(
                         }
                     }
                 // The consensus turns over through the day, and a country can
-                // lose its last exit between refreshes.
-                if matches!(conn, Conn::Up(_)) && Instant::now() >= snapshot_at {
+                // lose its last exit between refreshes. Mid-bootstrap Tor has no
+                // consensus yet, and an empty snapshot would refuse every country.
+                if matches!(conn, Conn::Up(_))
+                    && app.bootstrap_progress == 100
+                    && Instant::now() >= snapshot_at
+                {
                     spawn_snapshot(&snapshot_tx);
                     snapshot_at = Instant::now() + SNAPSHOT_EVERY;
                 }
