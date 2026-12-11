@@ -1,9 +1,12 @@
 use crate::app::{App, Focus, filter_countries};
+use crate::geo;
 use crate::proxy;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
+use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
+use ratatui::widgets::canvas::{Canvas, Line as MapLine, Map, MapResolution};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Row, Sparkline, Table};
 
 pub fn render(frame: &mut Frame, app: &App) {
@@ -20,7 +23,11 @@ pub fn render(frame: &mut Frame, app: &App) {
 
     let [circuits, streams] =
         Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(panes);
-    render_circuits(frame, circuits, app);
+    if app.show_map {
+        render_map(frame, circuits, app);
+    } else {
+        render_circuits(frame, circuits, app);
+    }
     render_streams(frame, streams, app);
     render_footer(frame, footer, app);
 
@@ -213,6 +220,80 @@ fn render_circuits(frame: &mut Frame, area: Rect, app: &App) {
     );
 }
 
+/// The current circuit's hops on a world map, at country centroids.
+fn render_map(frame: &mut Frame, area: Rect, app: &App) {
+    let Some(circuit) = app.current_circuit() else {
+        frame.render_widget(
+            Paragraph::new("no circuit yet — Tor builds one as soon as traffic flows")
+                .block(Block::default().borders(Borders::ALL).title(" map ")),
+            area,
+        );
+        return;
+    };
+
+    let codes = circuit
+        .path
+        .iter()
+        .map(|hop| match app.relays.get(&hop.fp) {
+            Some(relay) => relay.country.to_uppercase(),
+            None => "??".to_string(),
+        });
+    // A hop Tor could not place — "??", or a code the centroid table lacks —
+    // has nowhere to go on the canvas, so name it in the title instead.
+    let (placed, unplaced): (Vec<_>, Vec<_>) =
+        codes.partition(|code| geo::centroid(code).is_some());
+    let placed: Vec<(String, (f64, f64))> = placed
+        .into_iter()
+        .map(|code| {
+            let point = geo::centroid(&code).expect("partitioned on having a centroid");
+            (code, point)
+        })
+        .collect();
+
+    let title = if unplaced.is_empty() {
+        " map ".to_string()
+    } else {
+        format!(" map — not placed: {} ", unplaced.join(", "))
+    };
+
+    frame.render_widget(
+        Canvas::default()
+            .block(Block::default().borders(Borders::ALL).title(title))
+            .marker(Marker::Braille)
+            .x_bounds([-180.0, 180.0])
+            .y_bounds([-90.0, 90.0])
+            .paint(|ctx| {
+                ctx.draw(&Map {
+                    resolution: MapResolution::High,
+                    color: Color::DarkGray,
+                });
+                ctx.layer();
+                for pair in placed.windows(2) {
+                    ctx.draw(&MapLine {
+                        x1: pair[0].1.1,
+                        y1: pair[0].1.0,
+                        x2: pair[1].1.1,
+                        y2: pair[1].1.0,
+                        color: Color::Yellow,
+                    });
+                }
+                for (index, (code, (lat, lon))) in placed.iter().enumerate() {
+                    let colour = if index + 1 == placed.len() {
+                        Color::LightGreen
+                    } else {
+                        Color::LightCyan
+                    };
+                    ctx.print(
+                        *lon,
+                        *lat,
+                        Span::styled(code.clone(), Style::default().fg(colour)),
+                    );
+                }
+            }),
+        area,
+    );
+}
+
 fn render_streams(frame: &mut Frame, area: Rect, app: &App) {
     let rows: Vec<Row> = app
         .streams
@@ -248,7 +329,7 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
     let text = match &app.status {
         Some(message) => Span::styled(message.clone(), Style::default().fg(Color::Yellow)),
         None => Span::styled(
-            "q quit  e exit country  n new circuit  r rotate  p toggle proxy  s strict  t tor  ? help",
+            "q quit  e exit country  n new circuit  r rotate  m map  p toggle proxy  s strict  t tor  ? help",
             Style::default().fg(Color::DarkGray),
         ),
     };
@@ -334,6 +415,7 @@ const HELP: &[(&str, &str)] = &[
     ("Tab", "in the picker: mark a country"),
     ("n", "new circuit (SIGNAL NEWNYM)"),
     ("r", "auto-rotate the circuit: off / 1m / 5m / 10m"),
+    ("m", "show the circuit on a world map"),
     (
         "p",
         if proxy::SYSTEM {
@@ -377,4 +459,60 @@ fn render_help(frame: &mut Frame, area: Rect) {
         Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(" keys ")),
         popup,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::Circuit;
+    use crate::control::{Hop, Relay};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    fn hop(fp: &str) -> Hop {
+        Hop {
+            fp: fp.into(),
+            nick: "relay".into(),
+        }
+    }
+
+    /// The map must place the hops it knows and say which it could not, or a
+    /// circuit through an unmapped relay would look like a shorter circuit.
+    #[test]
+    fn map_labels_known_hops_and_names_the_rest() {
+        let mut app = App {
+            show_map: true,
+            ..App::default()
+        };
+        app.circuits.insert(
+            1,
+            Circuit {
+                status: "BUILT".into(),
+                path: vec![hop("GUARD"), hop("EXIT")],
+            },
+        );
+        app.relays.insert(
+            "GUARD".into(),
+            Relay {
+                nick: "guard".into(),
+                ip: "10.0.0.1".into(),
+                country: "de".into(),
+            },
+        );
+
+        let mut terminal = Terminal::new(TestBackend::new(90, 30)).expect("test backend");
+        terminal
+            .draw(|frame| render(frame, &app))
+            .expect("render the map");
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+
+        assert!(screen.contains("not placed: ??"), "{screen}");
+        assert!(screen.contains("DE"), "{screen}");
+    }
 }

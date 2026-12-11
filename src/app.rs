@@ -62,6 +62,8 @@ pub struct App {
     pub picker: Picker,
     pub quit: bool,
     pub show_help: bool,
+    /// The circuits pane shows the world map instead, toggled with `m`.
+    pub show_map: bool,
     /// Exit IP confirmed via check.torproject.org, through Tor itself.
     pub external_ip: Option<String>,
     /// A verify fetch is in flight.
@@ -157,23 +159,26 @@ impl App {
         self.version_warning = None;
     }
 
-    /// Fingerprint of the exit relay traffic currently uses.
+    /// The circuit traffic currently uses.
     ///
     /// Prefers the newest stream's circuit — that is where traffic actually
     /// flows — and falls back to the newest BUILT circuit. `None` when
     /// neither exists.
-    pub fn current_exit(&self) -> Option<&str> {
+    pub fn current_circuit(&self) -> Option<&Circuit> {
         // Newest first, skipping streams that are unattached (`circ` 0) or
         // point at a circuit we never saw.
-        let stream_circuit = self
-            .streams
+        self.streams
             .values()
             .rev()
-            .find_map(|s| self.circuits.get(&s.circ));
-        let newest_built = self.circuits.values().rev().find(|c| c.status == "BUILT");
-        stream_circuit
-            .or(newest_built)
-            .and_then(|c| c.path.last())
+            .find_map(|s| self.circuits.get(&s.circ))
+            .or_else(|| self.circuits.values().rev().find(|c| c.status == "BUILT"))
+    }
+
+    /// Fingerprint of the exit relay traffic currently uses.
+    pub fn current_exit(&self) -> Option<&str> {
+        self.current_circuit()?
+            .path
+            .last()
             .map(|hop| hop.fp.as_str())
     }
 
@@ -277,7 +282,7 @@ impl App {
 ///
 /// The snapshot counts each one's running exits; a country with none gets no
 /// exit circuit at all, because `ExitNodes` is a hard filter.
-const COUNTRIES: &[(&str, &str)] = &[
+pub(crate) const COUNTRIES: &[(&str, &str)] = &[
     ("at", "Austria"),
     ("au", "Australia"),
     ("be", "Belgium"),

@@ -3,6 +3,7 @@ mod control;
 mod daemon;
 #[cfg(test)]
 mod fake_tor;
+mod geo;
 mod proxy;
 mod ui;
 
@@ -413,6 +414,7 @@ async fn handle_key(
                 None => "auto-rotate off".into(),
             });
         }
+        KeyCode::Char('m') => app.show_map = !app.show_map,
         KeyCode::Char('s') => {
             let strict = !app.strict;
             let cmd = format!("SETCONF StrictNodes={}", if strict { 1 } else { 0 });
