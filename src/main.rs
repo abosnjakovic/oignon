@@ -215,6 +215,9 @@ async fn run(
     // Pushed forward whenever one is spawned, so the connect snapshot and the
     // hourly refresh cannot overlap.
     let mut snapshot_at = Instant::now() + SNAPSHOT_EVERY;
+    // Set on connect; the tick starts the check once bootstrap reaches 100 %.
+    // Before that no circuit exists, and the fetch would time out and fail.
+    let mut verify_due = false;
 
     let mut keys = EventStream::new();
     let mut tick = interval(Duration::from_millis(100));
@@ -285,7 +288,7 @@ async fn run(
                                         app.status = Some(error.to_string());
                                     }
                                     app.proxy_on = proxy::is_enabled().unwrap_or(app.proxy_on);
-                                    spawn_verify(&mut app, &verify_tx);
+                                    verify_due = true;
                                     // Due now, but taken by the tick below only once
                                     // bootstrap reaches 100 %.
                                     snapshot_at = Instant::now();
@@ -316,6 +319,10 @@ async fn run(
                 {
                     spawn_snapshot(&snapshot_tx);
                     snapshot_at = Instant::now() + SNAPSHOT_EVERY;
+                }
+                if verify_due && matches!(conn, Conn::Up(_)) && app.bootstrap_progress == 100 {
+                    verify_due = false;
+                    spawn_verify(&mut app, &verify_tx);
                 }
                 // Rotation is checked only while up: a NEWNYM has nowhere to go
                 // while the control connection is down.
