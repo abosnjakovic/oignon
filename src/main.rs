@@ -8,7 +8,10 @@ mod ui;
 
 use anyhow::Result;
 use app::{App, Focus, filter_countries};
-use control::{CONTROL_ADDR, Control, TorEvent, connect, parse_circuit_status, parse_exit_conf};
+use control::{
+    CONTROL_ADDR, Control, TorEvent, connect, parse_bootstrap_phase, parse_circuit_status,
+    parse_exit_conf, parse_version_warning,
+};
 use crossterm::event::{Event, EventStream, KeyCode, KeyEventKind};
 use daemon::Daemon;
 use futures::StreamExt;
@@ -211,6 +214,7 @@ async fn run(
                                     app.connected = true;
                                     app.status = None;
                                     read_exit_conf(&mut app, &mut control).await;
+                                    read_status(&mut app, &mut control).await;
                                     seed_circuits(&mut app, &mut control).await;
                                     // Proxy follows Tor: on once connected.
                                     if let Err(error) = proxy::set_enabled(true) {
@@ -271,6 +275,24 @@ async fn seed_circuits(app: &mut App, control: &mut Control) {
             }
         }
         Err(error) => app.status = Some(format!("circuit-status failed: {error}")),
+    }
+}
+
+/// Seed bootstrap progress and Tor's own verdict on its version. The
+/// bootstrap events that fired before our subscription are gone, and a
+/// restarted Tor may be a different build, so this runs on every (re)connect.
+async fn read_status(app: &mut App, control: &mut Control) {
+    match control
+        .cmd("GETINFO status/bootstrap-phase status/version/current")
+        .await
+    {
+        Ok(reply) => {
+            if let Some(event) = parse_bootstrap_phase(&reply.lines) {
+                app.apply(event);
+            }
+            app.version_warning = parse_version_warning(&reply.lines);
+        }
+        Err(error) => app.status = Some(format!("status query failed: {error}")),
     }
 }
 
@@ -471,5 +493,35 @@ async fn command(app: &mut App, conn: &mut Conn, cmd: &str, success: &str) -> bo
             }
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fake_tor::FakeTor;
+
+    /// Bootstrap events that fired before our SETEVENTS never arrive, so a
+    /// user attaching mid-bootstrap sees progress only if the connect path
+    /// seeds it — and an out-of-date Tor must raise its warning there too.
+    #[tokio::test]
+    async fn connect_seeds_bootstrap_progress_and_version_warning() {
+        let fake = FakeTor::start(&[(
+            "GETINFO status/",
+            concat!(
+                r#"250-status/bootstrap-phase=NOTICE BOOTSTRAP PROGRESS=45 TAG=loading_descriptors SUMMARY="Loading relay descriptors""#,
+                "\n250-status/version/current=obsolete\n250 OK",
+            ),
+        )])
+        .await;
+        let (mut control, _events) = connect(&fake.addr).await.expect("fake Tor accepts us");
+
+        let mut app = App::default();
+        read_status(&mut app, &mut control).await;
+
+        assert_eq!(app.bootstrap_progress, 45);
+        assert_eq!(app.bootstrap_summary, "Loading relay descriptors");
+        assert_eq!(app.version_warning.as_deref(), Some("obsolete"));
+        assert_eq!(app.status, None, "a good reply must raise no error");
     }
 }
