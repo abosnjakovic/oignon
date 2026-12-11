@@ -1,4 +1,5 @@
 use crate::app::{App, Focus, filter_countries};
+use crate::proxy;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -41,7 +42,11 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
             Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
         )
     };
-    let proxy = if app.proxy_on {
+    // Without a system proxy there is no state to show, so the header shows
+    // the address the user must point apps at instead.
+    let proxy = if !proxy::SYSTEM {
+        proxy::SOCKS_URL
+    } else if app.proxy_on {
         "proxy on"
     } else {
         "proxy off"
@@ -267,10 +272,24 @@ fn render_picker(frame: &mut Frame, area: Rect, app: &App) {
 
 /// Keybinds shown by the `?` overlay. Wording matches the README key table.
 const HELP: &[(&str, &str)] = &[
-    ("q / Esc", "quit (stops Tor, proxy off)"),
+    (
+        "q / Esc",
+        if proxy::SYSTEM {
+            "quit (stops Tor, proxy off)"
+        } else {
+            "quit (stops Tor)"
+        },
+    ),
     ("e", "choose exit country"),
     ("n", "new circuit (SIGNAL NEWNYM)"),
-    ("p", "toggle the Wi-Fi SOCKS proxy"),
+    (
+        "p",
+        if proxy::SYSTEM {
+            "toggle the Wi-Fi SOCKS proxy"
+        } else {
+            "no system proxy — apps use socks5h://127.0.0.1:9050"
+        },
+    ),
     ("s", "toggle StrictNodes"),
     ("t", "start / stop Tor"),
     ("?", "this help"),

@@ -1,14 +1,16 @@
 # oignon
 
 Use Tor like a VPN with a country of your choice as the exit — from a
-terminal, on macOS.
+terminal, on macOS and Linux.
 
 Strictly, Tor is not a VPN: your traffic hops through three onion relays run
 by strangers instead of one tunnel run by a company you pay. Slower, but no
 single operator sees both you and your destination. oignon makes that feel
-like a VPN anyway: one command routes your Wi-Fi through Tor, `e` picks the
-exit country live, and the header shows your verified exit IP. Quitting
-cleans up — Tor stopped, proxy off.
+like a VPN anyway: one command runs Tor, `e` picks the exit country live,
+and the header shows your verified exit IP. On macOS it also flips the Wi-Fi
+SOCKS proxy on, so the whole machine goes through Tor; on Linux it leaves
+your system settings alone and shows the SOCKS address to point apps at.
+Quitting cleans up — Tor stopped, and the macOS proxy off.
 
 
 ![live dashboard: bandwidth, circuits, streams, verified exit IP](docs/vhs/dashboard.gif)
@@ -17,7 +19,8 @@ cleans up — Tor stopped, proxy off.
 
 None. No `tor` on PATH? oignon offers to download the official
 [Tor Expert Bundle](https://www.torproject.org/download/tor/) (pinned
-version, checksum-verified) into `~/.local/share/oignon/` — the bundle also
+version, checksum-verified; macOS arm64 and x86_64, Linux x86_64) into
+`~/.local/share/oignon/` — the bundle also
 ships the GeoIP data, so relay countries just work. No torrc needed either —
 without one, oignon starts Tor with sane defaults:
 
@@ -46,8 +49,10 @@ or
 
 (the installed command is `oi`; use `cargo run` / `cargo run de` from a checkout)
 
-Quitting oignon stops Tor and disables the Wi-Fi SOCKS proxy. A Tor found
-already running at launch is adopted and owned — quit stops it too.
+Quitting oignon stops Tor and, on macOS, disables the Wi-Fi SOCKS proxy. On
+Linux nothing system-wide changes: point applications at
+`socks5h://127.0.0.1:9050`. A Tor found already running under your user at
+launch is adopted and owned — quit stops it too.
 
 ## Keys
 
@@ -56,7 +61,7 @@ already running at launch is adopted and owned — quit stops it too.
 | `q` / Esc | quit (stops Tor, proxy off) |
 | `e` | choose exit country |
 | `n` | new circuit (`SIGNAL NEWNYM`) |
-| `p` | toggle the Wi-Fi SOCKS proxy |
+| `p` | toggle the Wi-Fi SOCKS proxy (macOS; on Linux it shows the SOCKS address) |
 | `s` | toggle `StrictNodes` |
 | `t` | start / stop Tor |
 | `?` | help overlay (any key closes) |
@@ -84,4 +89,4 @@ silently falls back to another. Press `s` to fail instead of falling back.
 | [Architecture](docs/architecture.md) | Module layout, data flow, state model, testing philosophy |
 | [Tor lifecycle](docs/tor-lifecycle.md) | Process ownership, stop paths, proxy follow, verified exit IP, CLI |
 | [Control protocol](docs/control-protocol.md) | Reply framing, handshake, events, geo lookups, exit switching |
-| [Configuration](docs/configuration.md) | torrc, GeoIP setup, macOS proxy, demo recordings |
+| [Configuration](docs/configuration.md) | torrc, GeoIP setup, proxy per platform, demo recordings |
