@@ -1,6 +1,8 @@
 mod app;
 mod control;
 mod daemon;
+#[cfg(test)]
+mod fake_tor;
 mod proxy;
 mod ui;
 
