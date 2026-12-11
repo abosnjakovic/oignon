@@ -25,7 +25,7 @@ fourth byte falls inside a multi-byte character is dropped, not panicked on.
 2. Read those 32 bytes, hex-encode them
 3. `AUTHENTICATE <hex>`
 4. `SETEVENTS BW CIRC STREAM STATUS_CLIENT`
-5. `GETCONF ExitNodes StrictNodes` — so the header's `want:` starts truthful.
+5. `GETCONF ExitNodes` — so the header's `want:` starts truthful.
    Unset keys come back bare (`ExitNodes`, no `=`), meaning "no exit
    configured", not an empty one.
 6. `GETINFO circuit-status` — circuits built before the subscription emit no

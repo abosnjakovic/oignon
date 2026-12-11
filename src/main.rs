@@ -353,8 +353,8 @@ fn spawn_snapshot(tx: &mpsc::Sender<Result<Snapshot, String>>) {
 /// truthful instead of assuming defaults. A restarted Tor also re-reads
 /// torrc, so this runs on every (re)connect.
 async fn read_exit_conf(app: &mut App, control: &mut Control) {
-    match control.cmd("GETCONF ExitNodes StrictNodes").await {
-        Ok(reply) => (app.exit_country, app.strict) = parse_exit_conf(&reply.lines),
+    match control.cmd("GETCONF ExitNodes").await {
+        Ok(reply) => app.exit_country = parse_exit_conf(&reply.lines),
         Err(error) => app.status = Some(format!("GETCONF failed: {error}")),
     }
 }
@@ -479,24 +479,6 @@ async fn handle_key(
             });
         }
         KeyCode::Char('m') => app.show_map = !app.show_map,
-        KeyCode::Char('s') => {
-            let strict = !app.strict;
-            let cmd = format!("SETCONF StrictNodes={}", if strict { 1 } else { 0 });
-            if command(
-                app,
-                conn,
-                &cmd,
-                if strict {
-                    "strict exits on"
-                } else {
-                    "strict exits off"
-                },
-            )
-            .await
-            {
-                app.strict = strict;
-            }
-        }
         KeyCode::Char('p') if !proxy::SYSTEM => {
             app.status = Some(format!(
                 "no system proxy on Linux; point apps at {}",

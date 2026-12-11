@@ -57,7 +57,6 @@ pub struct App {
     pub relays: HashMap<String, Relay>,
     pub proxy_on: bool,
     pub exit_country: Option<String>,
-    pub strict: bool,
     pub focus: Focus,
     pub picker: Picker,
     pub quit: bool,
