@@ -14,11 +14,14 @@ pub fn parse_pgrep(output: &str) -> Option<u32> {
     output.lines().next()?.trim().parse().ok()
 }
 
-/// Pid of a running `tor`, if any. `pgrep` exits 1 for "no match" —
-/// that is `Ok(None)`, not an error.
+/// Pid of a running `tor` owned by this user, if any. `pgrep` exits 1 for
+/// "no match" — that is `Ok(None)`, not an error. The user filter keeps
+/// oignon from adopting a system tor service whose cookie it cannot read
+/// and whose process it cannot stop.
 pub fn find_running() -> Result<Option<u32>> {
+    let user = std::env::var("USER").context("USER not set")?;
     let out = std::process::Command::new("pgrep")
-        .args(["-x", "tor"])
+        .args(["-x", "-u", &user, "tor"])
         .output()
         .context("running pgrep")?;
     if !out.status.success() {
@@ -34,20 +37,39 @@ pub fn valid_country(s: &str) -> Option<String> {
 
 /// Tor Expert Bundle pinned for self-install when no `tor` exists.
 pub const BUNDLE_VERSION: &str = "15.0.19";
-const BUNDLE_SHA256: &[(&str, &str)] = &[
+/// Keyed by OS then arch: 15.0.19 ships no linux-aarch64 build, so that pair
+/// is deliberately absent.
+const BUNDLE_SHA256: &[(&str, &str, &str)] = &[
     (
+        "macos",
         "aarch64",
         "c99cf6f69740a443c7fffaf598ceb0952b3914041507c8afe11bed84a3333eb1",
     ),
     (
+        "macos",
         "x86_64",
         "95243f76bcf05d6179d017c3f3e4ece7b53cc58dff1ba617b03a2fe2c8298b5b",
     ),
+    (
+        "linux",
+        "x86_64",
+        "5a8f19f5f119b5fa2a8fd799a3a532e3236ad36164241800d6302e32f0e1c2a9",
+    ),
 ];
 
-fn bundle_url(arch: &str) -> String {
+fn bundle_sha256(os: &str, arch: &str) -> Result<&'static str> {
+    BUNDLE_SHA256
+        .iter()
+        .find(|(o, a, _)| *o == os && *a == arch)
+        .map(|(_, _, sha)| *sha)
+        .with_context(|| format!("no pinned bundle for {os} {arch}"))
+}
+
+/// dist.torproject.org serves only current releases — it 404s on 15.0.19 —
+/// so the pinned version comes from the archive.
+fn bundle_url(os: &str, arch: &str) -> String {
     format!(
-        "https://dist.torproject.org/torbrowser/{BUNDLE_VERSION}/tor-expert-bundle-macos-{arch}-{BUNDLE_VERSION}.tar.gz"
+        "https://archive.torproject.org/tor-package-archive/torbrowser/{BUNDLE_VERSION}/tor-expert-bundle-{os}-{arch}-{BUNDLE_VERSION}.tar.gz"
     )
 }
 
@@ -67,18 +89,14 @@ pub fn find_tor(home: &str) -> Option<String> {
 /// Download, verify, extract, and sign the Tor Expert Bundle.
 /// Returns the path of the installed tor binary.
 pub async fn install_tor(home: &str) -> Result<String> {
-    let arch = std::env::consts::ARCH;
-    let sha = BUNDLE_SHA256
-        .iter()
-        .find(|(a, _)| *a == arch)
-        .map(|(_, s)| *s)
-        .with_context(|| format!("no pinned bundle for architecture {arch}"))?;
+    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+    let sha = bundle_sha256(os, arch)?;
 
     let dest = format!("{home}/.local/share/oignon");
     std::fs::create_dir_all(&dest).context("creating ~/.local/share/oignon")?;
     let tarball = format!("{dest}/tor-expert-bundle.tar.gz");
 
-    eprintln!("downloading Tor Expert Bundle {BUNDLE_VERSION} ({arch})…");
+    eprintln!("downloading Tor Expert Bundle {BUNDLE_VERSION} ({os} {arch})…");
     let status = Command::new("curl")
         .args([
             "-sf",
@@ -86,7 +104,7 @@ pub async fn install_tor(home: &str) -> Result<String> {
             "300",
             "-o",
             &tarball,
-            &bundle_url(arch),
+            &bundle_url(os, arch),
         ])
         .status()
         .await
@@ -96,15 +114,21 @@ pub async fn install_tor(home: &str) -> Result<String> {
     }
 
     // Refuse anything that does not match the pinned checksum.
-    let out = Command::new("shasum")
-        .args(["-a", "256", &tarball])
+    let (sha_tool, sha_args): (&str, &[&str]) = if cfg!(target_os = "macos") {
+        ("shasum", &["-a", "256"])
+    } else {
+        ("sha256sum", &[])
+    };
+    let out = Command::new(sha_tool)
+        .args(sha_args)
+        .arg(&tarball)
         .output()
         .await?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     let got = stdout.split_whitespace().next().unwrap_or("");
     if got != sha {
         let _ = std::fs::remove_file(&tarball);
-        bail!("checksum mismatch for {}: got {got}", bundle_url(arch));
+        bail!("checksum mismatch for {}: got {got}", bundle_url(os, arch));
     }
 
     let status = Command::new("tar")
@@ -117,10 +141,18 @@ pub async fn install_tor(home: &str) -> Result<String> {
         bail!("extracting bundle failed");
     }
 
-    // Ad-hoc sign: Apple Silicon SIGKILLs unsigned arm64 binaries, and the
-    // bundle ships unsigned. `-f` re-signs on reinstall.
     let tor_bin = format!("{dest}/tor/tor");
-    let mut to_sign = vec![tor_bin.clone()];
+    #[cfg(target_os = "macos")]
+    codesign(&dest, &tor_bin).await?;
+    eprintln!("installed to {tor_bin}");
+    Ok(tor_bin)
+}
+
+/// Ad-hoc sign: Apple Silicon SIGKILLs unsigned arm64 binaries, and the
+/// bundle ships unsigned. `-f` re-signs on reinstall.
+#[cfg(target_os = "macos")]
+async fn codesign(dest: &str, tor_bin: &str) -> Result<()> {
+    let mut to_sign = vec![tor_bin.to_string()];
     for entry in std::fs::read_dir(format!("{dest}/tor"))?.flatten() {
         let path = entry.path();
         if path.extension().is_some_and(|e| e == "dylib") {
@@ -135,8 +167,7 @@ pub async fn install_tor(home: &str) -> Result<String> {
     if !status.success() {
         bail!("codesign failed");
     }
-    eprintln!("installed to {tor_bin}");
-    Ok(tor_bin)
+    Ok(())
 }
 
 /// Spawn Tor as a child process — never `--runasdaemon`, quitting oignon
@@ -148,6 +179,14 @@ pub fn start(tor_bin: &str, country: Option<&str>) -> Result<Daemon> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
+    // The bundled Linux tor loads libevent from beside itself, not from the
+    // system; a bare "tor" from PATH has no parent and needs nothing.
+    if let Some(dir) = std::path::Path::new(tor_bin)
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+    {
+        cmd.env("LD_LIBRARY_PATH", dir);
+    }
     if let Some(cc) = country {
         cmd.args(["--ExitNodes", &format!("{{{cc}}}")]);
     }
@@ -340,14 +379,37 @@ mod tests {
         assert_eq!(tor_config_args(&home), ["-f", &torrc]);
     }
 
+    /// The pinned version only exists on the archive host, and the filename
+    /// carries both OS and arch — a wrong one downloads someone else's build.
     #[test]
-    fn bundle_url_embeds_arch_and_version() {
+    fn bundle_url_embeds_os_arch_and_version() {
         assert_eq!(
-            bundle_url("aarch64"),
+            bundle_url("macos", "aarch64"),
             format!(
-                "https://dist.torproject.org/torbrowser/{BUNDLE_VERSION}/tor-expert-bundle-macos-aarch64-{BUNDLE_VERSION}.tar.gz"
+                "https://archive.torproject.org/tor-package-archive/torbrowser/{BUNDLE_VERSION}/tor-expert-bundle-macos-aarch64-{BUNDLE_VERSION}.tar.gz"
             )
         );
+        assert_eq!(
+            bundle_url("linux", "x86_64"),
+            format!(
+                "https://archive.torproject.org/tor-package-archive/torbrowser/{BUNDLE_VERSION}/tor-expert-bundle-linux-x86_64-{BUNDLE_VERSION}.tar.gz"
+            )
+        );
+    }
+
+    /// An unpinned platform must fail loudly: installing an unverified Tor
+    /// is worse than not installing one.
+    #[test]
+    fn hashes_are_pinned_per_os_and_arch() {
+        assert_eq!(
+            bundle_sha256("linux", "x86_64").unwrap(),
+            "5a8f19f5f119b5fa2a8fd799a3a532e3236ad36164241800d6302e32f0e1c2a9"
+        );
+        assert_ne!(
+            bundle_sha256("linux", "x86_64").unwrap(),
+            bundle_sha256("macos", "x86_64").unwrap()
+        );
+        assert!(bundle_sha256("linux", "aarch64").is_err());
     }
 
     /// A user-managed geoip beats the bundle's copy.

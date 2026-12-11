@@ -77,7 +77,7 @@ async fn main() -> Result<()> {
         Ok(None) => {
             if tor_bin.is_none() {
                 eprint!(
-                    "tor not found. Download Tor Expert Bundle {} (~18 MB) from dist.torproject.org\n  into ~/.local/share/oignon? [y/N] ",
+                    "tor not found. Download Tor Expert Bundle {} (~18 MB) from archive.torproject.org\n  into ~/.local/share/oignon? [y/N] ",
                     daemon::BUNDLE_VERSION
                 );
                 let mut line = String::new();
@@ -356,6 +356,12 @@ async fn handle_key(
             {
                 app.strict = strict;
             }
+        }
+        KeyCode::Char('p') if !proxy::SYSTEM => {
+            app.status = Some(format!(
+                "no system proxy on Linux; point apps at {}",
+                proxy::SOCKS_URL
+            ));
         }
         KeyCode::Char('p') => {
             let target = !app.proxy_on;

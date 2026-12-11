@@ -8,17 +8,22 @@ stopping, proxy management, and exit-IP verification all live in the TUI.
 At launch:
 
 - **No `tor` binary anywhere** → oignon offers to download the official Tor
-  Expert Bundle (version and sha256 pinned in `daemon.rs`) into
-  `~/.local/share/oignon/`, ad-hoc code-signs the binaries (Apple Silicon
-  kills unsigned arm64 executables), and uses that. A `tor` on PATH always
-  wins over the bundled copy.
+  Expert Bundle (version and per-OS sha256 pinned in `daemon.rs`) into
+  `~/.local/share/oignon/` and uses that. On macOS it ad-hoc code-signs the
+  binaries (Apple Silicon kills unsigned arm64 executables); on Linux it
+  spawns them with `LD_LIBRARY_PATH` set to the bundle's own folder, which
+  holds the `libevent` they link. A `tor` on PATH always wins over the
+  bundled copy.
 - **Tor not running** → oignon spawns `tor` as a *child process*, using
   `~/.config/tor/torrc` when it exists and sane default flags otherwise (see
   [configuration.md](configuration.md)) — never `--runasdaemon`, so quitting
   oignon takes Tor down.
   `kill_on_drop` backstops an oignon panic: no orphaned Tor, ever.
-- **Tor already running** → oignon adopts it by pid and owns it the same way.
-  Quit kills it too. No stray daemons.
+- **Tor already running under your user** → oignon adopts it by pid and owns
+  it the same way. Quit kills it too. No stray daemons. `pgrep -x -u` scopes
+  the search to your own processes, so a system-wide tor service — whose
+  cookie oignon could not read and whose process it could not stop — is left
+  alone and oignon starts its own.
 
 The TUI opens immediately either way; the reconnect loop (exponential
 backoff) performs the first connect once Tor's control port answers, so a
@@ -35,15 +40,20 @@ a dead Tor behind an enabled SOCKS proxy takes the whole network down:
   retries suppressed (no spam against a deliberately stopped daemon). `t`
   again starts a fresh child and the loop reattaches.
 
-## Proxy follows Tor
+## Proxy follows Tor, on macOS
 
-On every successful control-port connect the Wi-Fi SOCKS proxy is switched on
-(`networksetup -setsocksfirewallproxy Wi-Fi 127.0.0.1 9050`); on every stop
-path it is switched off. The `p` key still toggles the proxy independently,
-and the state shown is always re-read from the system, never assumed.
+On macOS, on every successful control-port connect the Wi-Fi SOCKS proxy is
+switched on (`networksetup -setsocksfirewallproxy Wi-Fi 127.0.0.1 9050`); on
+every stop path it is switched off. The `p` key still toggles the proxy
+independently, and the state shown is always re-read from the system, never
+assumed.
 
 The network service name `Wi-Fi` is hardcoded; Ethernet and tethering are not
 handled yet.
+
+Elsewhere there is no system proxy: `proxy::is_enabled` is always false and
+`set_enabled` does nothing, the header shows `socks5h://127.0.0.1:9050`, and
+the stop paths carry on unchanged.
 
 ## Verified exit IP
 
