@@ -141,6 +141,12 @@ pub enum TorEvent {
         circ: u32,
         target: String,
     },
+    /// Tor's bootstrap progress, from a `STATUS_CLIENT` notice or from
+    /// `GETINFO status/bootstrap-phase`.
+    Bootstrap {
+        progress: u8,
+        summary: String,
+    },
 }
 
 /// Parse the payload of a `650` line (the code and separator already stripped).
@@ -168,6 +174,18 @@ pub fn parse_event(line: &str) -> Option<TorEvent> {
             circ: it.next()?.parse().ok()?,
             target: it.next()?.to_string(),
         }),
+        // `STATUS_CLIENT <severity> <action> [args]`. Only BOOTSTRAP is
+        // rendered; CIRCUIT_ESTABLISHED and friends are noise here.
+        "STATUS_CLIENT" => {
+            let args = line
+                .split_once(' ')
+                .and_then(|(_, rest)| rest.split_once(' '))
+                .and_then(|(_severity, rest)| rest.strip_prefix("BOOTSTRAP "))?;
+            Some(TorEvent::Bootstrap {
+                progress: arg(args, "PROGRESS=")?.parse().ok()?,
+                summary: arg(args, "SUMMARY=").unwrap_or_default().to_string(),
+            })
+        }
         _ => None,
     }
 }
@@ -184,6 +202,47 @@ pub fn parse_circuit_status(lines: &[String]) -> Vec<TorEvent> {
             parse_event(&format!("CIRC {line}"))
         })
         .collect()
+}
+
+/// Seed bootstrap progress from `GETINFO status/bootstrap-phase`, whose
+/// value is a `STATUS_CLIENT` payload minus the keyword. Events that fired
+/// before our subscription are gone, so attaching mid-bootstrap needs this.
+pub fn parse_bootstrap_phase(lines: &[String]) -> Option<TorEvent> {
+    value_of(lines, "status/bootstrap-phase=")
+        .and_then(|rest| parse_event(&format!("STATUS_CLIENT {rest}")))
+}
+
+/// The `GETINFO status/version/current` word, when it means the running Tor
+/// is behind the recommended list. `new` and `experimental` are ahead of it,
+/// and `unknown` means Tor has no consensus to judge against.
+pub fn parse_version_warning(lines: &[String]) -> Option<String> {
+    let status = value_of(lines, "status/version/current=")?;
+    matches!(status, "old" | "unrecommended" | "obsolete").then(|| status.to_string())
+}
+
+/// First `key=value` line of a reply body, which the framer may have folded
+/// into one string with embedded newlines.
+fn value_of<'a>(lines: &'a [String], key: &str) -> Option<&'a str> {
+    lines
+        .iter()
+        .flat_map(|l| l.lines())
+        .find_map(|l| l.strip_prefix(key))
+}
+
+/// Value of `KEY=` in an event's argument list. Tor quotes values holding
+/// spaces, as `SUMMARY` always does.
+// ponytail: a `\"` inside a quoted value would truncate it; Tor's bootstrap
+// summaries carry no quotes. Reuse `parse_cookie_file`'s unescaping if one does.
+fn arg<'a>(args: &'a str, key: &str) -> Option<&'a str> {
+    let at = args
+        .match_indices(key)
+        .find(|(i, _)| *i == 0 || args.as_bytes()[i - 1] == b' ')?
+        .0;
+    let value = &args[at + key.len()..];
+    Some(match value.strip_prefix('"') {
+        Some(quoted) => &quoted[..quoted.find('"').unwrap_or(quoted.len())],
+        None => value.split(' ').next().unwrap_or(value),
+    })
 }
 
 fn parse_path(tok: &str) -> Vec<Hop> {
@@ -212,7 +271,7 @@ pub struct Control {
     dead: bool,
 }
 
-/// Connect, authenticate via the cookie file, and subscribe to BW/CIRC/STREAM.
+/// Connect, authenticate via the cookie file, and subscribe to the events.
 pub async fn connect(addr: &str) -> Result<(Control, mpsc::Receiver<TorEvent>)> {
     let stream = TcpStream::connect(addr)
         .await
@@ -252,7 +311,9 @@ async fn handshake(control: &mut Control) -> Result<()> {
         .cmd(&format!("AUTHENTICATE {}", hex::encode(cookie)))
         .await
         .context("authenticating to the control port")?;
-    control.cmd("SETEVENTS BW CIRC STREAM").await?;
+    control
+        .cmd("SETEVENTS BW CIRC STREAM STATUS_CLIENT")
+        .await?;
     Ok(())
 }
 
@@ -647,5 +708,66 @@ mod tests {
     #[test]
     fn ignores_unknown_events() {
         assert_eq!(parse_event("NOTICE something happened"), None);
+    }
+
+    /// Tor quotes `SUMMARY`, and the summary holds spaces — splitting on
+    /// spaces would truncate the header text to one word.
+    #[test]
+    fn parses_bootstrap_event_with_a_quoted_summary() {
+        assert_eq!(
+            parse_event(
+                r#"STATUS_CLIENT NOTICE BOOTSTRAP PROGRESS=45 TAG=loading_descriptors SUMMARY="Loading relay descriptors""#
+            ),
+            Some(TorEvent::Bootstrap {
+                progress: 45,
+                summary: "Loading relay descriptors".into(),
+            })
+        );
+    }
+
+    /// STATUS_CLIENT carries far more than bootstrap; anything else must be
+    /// dropped rather than parsed into a bogus progress.
+    #[test]
+    fn ignores_non_bootstrap_status_client_notices() {
+        assert_eq!(
+            parse_event("STATUS_CLIENT NOTICE CIRCUIT_ESTABLISHED"),
+            None
+        );
+        assert_eq!(
+            parse_event("STATUS_CLIENT WARN DANGEROUS_PORT PORT=23 RESULT=REJECT"),
+            None
+        );
+    }
+
+    #[test]
+    fn bootstrap_phase_reply_seeds_progress() {
+        let lines = vec![
+            r#"status/bootstrap-phase=NOTICE BOOTSTRAP PROGRESS=100 TAG=done SUMMARY="Done""#
+                .to_string(),
+            "OK".to_string(),
+        ];
+        assert_eq!(
+            parse_bootstrap_phase(&lines),
+            Some(TorEvent::Bootstrap {
+                progress: 100,
+                summary: "Done".into(),
+            })
+        );
+    }
+
+    /// Only versions behind the consensus warrant a warning: a `new` build is
+    /// ahead of the recommended list, not out of date.
+    #[test]
+    fn version_warning_only_for_outdated_builds() {
+        let status = |word: &str| {
+            parse_version_warning(&[format!("status/version/current={word}"), "OK".into()])
+        };
+        assert_eq!(status("obsolete").as_deref(), Some("obsolete"));
+        assert_eq!(status("old").as_deref(), Some("old"));
+        assert_eq!(status("unrecommended").as_deref(), Some("unrecommended"));
+        assert_eq!(status("recommended"), None);
+        assert_eq!(status("new"), None);
+        assert_eq!(status("experimental"), None);
+        assert_eq!(status("unknown"), None);
     }
 }

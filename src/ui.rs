@@ -34,12 +34,26 @@ pub fn render(frame: &mut Frame, app: &App) {
 }
 
 fn render_header(frame: &mut Frame, area: Rect, app: &App) {
-    let (tor_text, tor_style) = if app.connected {
-        ("tor connected", Style::default().fg(Color::Green))
+    // Bootstrap replaces "tor connected": the control port answers long
+    // before Tor can carry traffic, so claiming a connection is a lie.
+    let (tor_text, tor_style) = if !app.connected {
+        (
+            "DISCONNECTED — reconnecting".to_string(),
+            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+        )
+    } else if app.bootstrap_progress < 100 {
+        let summary = match app.bootstrap_summary.as_str() {
+            "" => String::new(),
+            s => format!(" · {s}"),
+        };
+        (
+            format!("bootstrapping {}%{summary}", app.bootstrap_progress),
+            Style::default().fg(Color::Yellow),
+        )
     } else {
         (
-            "DISCONNECTED — reconnecting",
-            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            "tor connected".to_string(),
+            Style::default().fg(Color::Green),
         )
     };
     // Without a system proxy there is no state to show, so the header shows
@@ -102,6 +116,13 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
     } else if let Some(ip) = &app.external_ip {
         spans.push(Span::raw("  ip: "));
         spans.push(Span::styled(ip.clone(), Style::default().fg(Color::Green)));
+    }
+    if let Some(status) = &app.version_warning {
+        spans.push(Span::raw("  │  "));
+        spans.push(Span::styled(
+            format!("tor {status}"),
+            Style::default().fg(Color::Yellow),
+        ));
     }
     let line = Line::from(spans);
     frame.render_widget(

@@ -54,6 +54,13 @@ pub struct App {
     pub external_ip: Option<String>,
     /// A verify fetch is in flight.
     pub verifying: bool,
+    /// Tor's bootstrap percentage. Below 100 the header shows progress in
+    /// place of "tor connected".
+    pub bootstrap_progress: u8,
+    /// Tor's own phrase for the current bootstrap phase.
+    pub bootstrap_summary: String,
+    /// Set when Tor's own version check says this build is behind.
+    pub version_warning: Option<String>,
 }
 
 impl App {
@@ -92,6 +99,10 @@ impl App {
                     );
                 }
             }
+            TorEvent::Bootstrap { progress, summary } => {
+                self.bootstrap_progress = progress;
+                self.bootstrap_summary = summary;
+            }
         }
     }
 
@@ -114,10 +125,15 @@ impl App {
     /// Circuit and stream IDs are meaningless across control connections, and
     /// their CLOSED events were missed while down — keeping them would show
     /// ghost circuits forever. The relay cache is keyed by fingerprint and
-    /// stays valid.
+    /// stays valid. Bootstrap and version come from the new Tor: a restarted
+    /// one may be mid-bootstrap, and showing the old 100 % would claim a
+    /// working connection that is not there yet.
     pub fn on_reconnect(&mut self) {
         self.circuits.clear();
         self.streams.clear();
+        self.bootstrap_progress = 0;
+        self.bootstrap_summary.clear();
+        self.version_warning = None;
     }
 
     /// Fingerprint of the exit relay traffic currently uses.
