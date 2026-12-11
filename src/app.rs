@@ -1,5 +1,5 @@
 use crate::control::{Relay, TorEvent};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 /// Samples retained for the bandwidth sparkline. Tor emits one BW event per
 /// second, so this is two minutes of history.
@@ -31,6 +31,9 @@ pub struct StreamRow {
 pub struct Picker {
     pub query: String,
     pub selected: usize,
+    /// Country codes ticked with Tab, applied together on Enter. Held apart
+    /// from the query so marks survive retyping the filter.
+    pub marked: BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -154,6 +157,20 @@ impl App {
             .or(newest_built)
             .and_then(|c| c.path.last())
             .map(|hop| hop.fp.as_str())
+    }
+
+    /// Open the picker, ticking the countries already configured.
+    pub fn open_picker(&mut self) {
+        self.picker = Picker {
+            marked: self
+                .exit_country
+                .iter()
+                .flat_map(|list| list.split(','))
+                .map(str::to_string)
+                .collect(),
+            ..Picker::default()
+        };
+        self.focus = Focus::Picker;
     }
 }
 

@@ -281,12 +281,21 @@ fn render_picker(frame: &mut Frame, area: Rect, app: &App) {
             } else {
                 Style::default()
             };
-            ListItem::new(format!("{code}  {name}")).style(style)
+            let mark = if app.picker.marked.contains(*code) {
+                'x'
+            } else {
+                ' '
+            };
+            ListItem::new(format!("[{mark}] {code}  {name}")).style(style)
         })
         .collect();
 
     frame.render_widget(
-        List::new(items).block(Block::default().borders(Borders::ALL)),
+        List::new(items).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" Tab marks · Enter applies "),
+        ),
         list_area,
     );
 }
@@ -301,7 +310,8 @@ const HELP: &[(&str, &str)] = &[
             "quit (stops Tor)"
         },
     ),
-    ("e", "choose exit country"),
+    ("e", "choose exit countries"),
+    ("Tab", "in the picker: mark a country"),
     ("n", "new circuit (SIGNAL NEWNYM)"),
     (
         "p",
