@@ -62,6 +62,7 @@ launch is adopted and owned — quit stops it too.
 | `e` | choose exit countries |
 | Tab | in the picker: mark a country |
 | `n` | new circuit (`SIGNAL NEWNYM`) |
+| `r` | auto-rotate the circuit: off / 1m / 5m / 10m |
 | `p` | toggle the Wi-Fi SOCKS proxy (macOS; on Linux it shows the SOCKS address) |
 | `s` | toggle `StrictNodes` |
 | `t` | start / stop Tor |
@@ -87,6 +88,12 @@ rather than leaving somewhere else. So the picker counts the exits in each
 country, dims the empty ones and refuses to apply them — the counts come
 from a consensus snapshot taken at connect and refreshed hourly. They are
 approximate, because exit policies vary by port.
+
+`r` cycles the auto-rotate interval, and the header shows it as `rotate 5m`.
+Each rotation is a `SIGNAL NEWNYM`, which only sends *new* streams down fresh
+circuits: connections already open — a download, an SSH session — stay on
+their old circuit and exit until they end. A manual `n` or an exit change
+restarts the countdown, and nothing rotates while Tor is disconnected.
 
 ## Documentation
 

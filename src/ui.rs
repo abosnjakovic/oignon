@@ -129,6 +129,13 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
             Style::default().fg(Color::Yellow),
         ));
     }
+    if let Some(every) = app.rotate_every {
+        spans.push(Span::raw("  │  "));
+        spans.push(Span::styled(
+            format!("rotate {}m", every.as_secs() / 60),
+            Style::default().fg(Color::DarkGray),
+        ));
+    }
     let line = Line::from(spans);
     frame.render_widget(
         Paragraph::new(line).block(Block::default().borders(Borders::ALL).title(" oignon ")),
@@ -241,7 +248,7 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
     let text = match &app.status {
         Some(message) => Span::styled(message.clone(), Style::default().fg(Color::Yellow)),
         None => Span::styled(
-            "q quit  e exit country  n new circuit  p toggle proxy  s strict  t tor  ? help",
+            "q quit  e exit country  n new circuit  r rotate  p toggle proxy  s strict  t tor  ? help",
             Style::default().fg(Color::DarkGray),
         ),
     };
@@ -326,6 +333,7 @@ const HELP: &[(&str, &str)] = &[
     ("e", "choose exit countries"),
     ("Tab", "in the picker: mark a country"),
     ("n", "new circuit (SIGNAL NEWNYM)"),
+    ("r", "auto-rotate the circuit: off / 1m / 5m / 10m"),
     (
         "p",
         if proxy::SYSTEM {

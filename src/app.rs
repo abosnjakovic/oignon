@@ -1,9 +1,18 @@
 use crate::control::{Relay, Snapshot, TorEvent};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use tokio::time::{Duration, Instant};
 
 /// Samples retained for the bandwidth sparkline. Tor emits one BW event per
 /// second, so this is two minutes of history.
 const BW_HISTORY: usize = 120;
+
+/// Auto-rotate intervals the `r` key cycles through, in order. `None` is off.
+const ROTATE_CYCLE: [Option<Duration>; 4] = [
+    None,
+    Some(Duration::from_secs(60)),
+    Some(Duration::from_secs(5 * 60)),
+    Some(Duration::from_secs(10 * 60)),
+];
 
 /// Which pane owns the keyboard.
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +78,10 @@ pub struct App {
     pub exit_counts: Option<BTreeMap<String, usize>>,
     /// Tor has no GeoIP database, so no country code matches any relay.
     pub no_geoip: bool,
+    /// Auto-rotate interval, `None` when off.
+    pub rotate_every: Option<Duration>,
+    /// When the next automatic NEWNYM is due. `None` while rotation is off.
+    pub rotate_at: Option<Instant>,
 }
 
 impl App {
@@ -226,6 +239,37 @@ impl App {
                 countries.join(",")
             )
         })
+    }
+
+    /// Advance the `r` cycle: off, 1 min, 5 min, 10 min, off. Choosing an
+    /// interval starts its countdown from `now`.
+    pub fn cycle_rotate(&mut self, now: Instant) {
+        let current = ROTATE_CYCLE
+            .iter()
+            .position(|every| *every == self.rotate_every)
+            .unwrap_or(0);
+        self.rotate_every = ROTATE_CYCLE[(current + 1) % ROTATE_CYCLE.len()];
+        self.rotate_restart(now);
+    }
+
+    /// Start the countdown again. A manual NEWNYM, an exit change or a
+    /// reconnect has just given us fresh circuits, so the next rotation is a
+    /// full interval away rather than whatever was left of the old one.
+    pub fn rotate_restart(&mut self, now: Instant) {
+        self.rotate_at = self.rotate_every.map(|every| now + every);
+    }
+
+    /// Whether an automatic NEWNYM is due, claiming the slot if it is.
+    ///
+    /// The next one is scheduled a full interval from `now`, not from the
+    /// missed deadline, so time spent disconnected cannot queue up a burst of
+    /// rotations for the moment we come back.
+    pub fn rotate_due(&mut self, now: Instant) -> bool {
+        if !self.rotate_at.is_some_and(|at| now >= at) {
+            return false;
+        }
+        self.rotate_restart(now);
+        true
     }
 }
 
@@ -575,5 +619,59 @@ mod tests {
     #[test]
     fn empty_query_returns_every_country() {
         assert_eq!(filter_countries("").len(), COUNTRIES.len());
+    }
+
+    #[test]
+    fn r_cycles_off_one_five_ten_and_back_to_off() {
+        let mut app = App::default();
+        let now = Instant::now();
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            app.cycle_rotate(now);
+            seen.push(app.rotate_every.map(|every| every.as_secs()));
+        }
+        assert_eq!(seen, vec![Some(60), Some(300), Some(600), None, Some(60)]);
+    }
+
+    #[test]
+    fn choosing_an_interval_counts_from_now_and_off_never_fires() {
+        let mut app = App::default();
+        let now = Instant::now();
+        app.cycle_rotate(now); // 1 min
+        assert!(!app.rotate_due(now + Duration::from_secs(59)));
+        assert!(app.rotate_due(now + Duration::from_secs(60)));
+
+        app.rotate_every = None;
+        app.rotate_restart(now);
+        assert!(
+            !app.rotate_due(now + Duration::from_secs(60 * 60)),
+            "rotation off must never fire, however long oignon runs"
+        );
+    }
+
+    #[test]
+    fn a_due_rotation_schedules_the_next_a_full_interval_later() {
+        let mut app = App::default();
+        let now = Instant::now();
+        app.cycle_rotate(now); // 1 min
+        // Ten minutes disconnected: the deadline is long past, but coming back
+        // must cost one rotation, not the ten that were missed.
+        let back = now + Duration::from_secs(600);
+        assert!(app.rotate_due(back));
+        assert!(!app.rotate_due(back));
+        assert!(!app.rotate_due(back + Duration::from_secs(59)));
+        assert!(app.rotate_due(back + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn a_manual_newnym_pushes_the_next_rotation_a_full_interval_out() {
+        let mut app = App::default();
+        let now = Instant::now();
+        app.cycle_rotate(now); // 1 min
+        // The user pressed `n` at 50 s; rotating 10 s later would be pointless.
+        let manual = now + Duration::from_secs(50);
+        app.rotate_restart(manual);
+        assert!(!app.rotate_due(now + Duration::from_secs(60)));
+        assert!(app.rotate_due(manual + Duration::from_secs(60)));
     }
 }
