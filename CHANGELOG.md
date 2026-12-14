@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2](https://github.com/abosnjakovic/oignon/compare/v0.1.1...v0.1.2) - 2026-12-14
+
+### Added
+
+- *(bridges)* reach tor through the bundle's built-in bridges
+- *(ui)* map the current circuit's hops on a world map
+- *(rotate)* rotate the exit on a timer with the r key
+- *(exits)* count exits per country from a consensus snapshot
+- *(picker)* mark several exit countries with Tab
+- *(status)* show bootstrap progress and an outdated-Tor warning
+- *(linux)* run on Linux with an env-only proxy and the Linux Tor bundle
+
+### Fixed
+
+- *(proxy)* switch a leftover proxy off while Tor bootstraps
+- *(proxy)* switch the proxy on only after bootstrap completes
+- *(exits)* ignore internal circuits when naming the exit
+- *(status)* verify the exit IP only after bootstrap completes
+- *(exits)* take the relay snapshot only after bootstrap completes
+- *(keys)* remove the s key, which never affected exit choice
+- hash release assets via gh download, not the laggy CDN
+- real asset hashes in v0.1.1 formula (were sha256 of 'Not Found')
+
+### Other
+
+- *(deps)* update yanked pin-project-lite to 0.2.19
+- ignore .strap
+- *(architecture)* cover the snapshot, circuit filter, new modules and tests
+- *(fake-tor)* scripted fake Tor control port
+- scaffold fake Tor control port module
+- re-record demo gifs with oi binary and oignon title
+- Update oignon formula to 0.1.1
+
 ## [0.1.1](https://github.com/abosnjakovic/oignon/compare/v0.1.0...v0.1.1) - 2026-08-14
 
 ### Fixed
